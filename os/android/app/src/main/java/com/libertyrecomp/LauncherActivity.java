@@ -70,6 +70,7 @@ public class LauncherActivity extends Activity {
 
     private static final String TAG = "LibertyLauncher";
     private static final int REQUEST_DRIVER_ZIP = 1;
+    private static final int REQUEST_PERFORMANCE_EXPORT = 3;
     private static final String GAME_PROCESS_SUFFIX = ":game";
     /** Largest driver package accepted, unpacked. */
     private static final long MAX_DRIVER_BYTES = 256L * 1024 * 1024;
@@ -273,6 +274,17 @@ public class LauncherActivity extends Activity {
         LinearLayout.LayoutParams argsParams = new LinearLayout.LayoutParams(dp(260), dp(44));
         argsParams.topMargin = dp(10);
         left.addView(advancedArgs, argsParams);
+
+        Button capture = button("Play (Performance capture)", false);
+        capture.setOnClickListener(v -> play(false, true));
+        LinearLayout.LayoutParams captureParams = new LinearLayout.LayoutParams(dp(260), dp(44));
+        captureParams.topMargin = dp(10);
+        left.addView(capture, captureParams);
+        Button export = button("Export performance ZIP", false);
+        export.setOnClickListener(v -> choosePerformanceExport());
+        LinearLayout.LayoutParams exportParams = new LinearLayout.LayoutParams(dp(260), dp(44));
+        exportParams.topMargin = dp(10);
+        left.addView(export, exportParams);
 
         TextView debugNote = text("The debug log is saved to Android/data/" + getPackageName()
                 + "/files/" + DebugLog.DIRECTORY + "/. Attach the newest one when you open an issue "
@@ -896,6 +908,11 @@ public class LauncherActivity extends Activity {
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_PERFORMANCE_EXPORT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null)
+                exportPerformance(data.getData());
+            return;
+        }
         if (requestCode >= REQUEST_SOURCE && requestCode < REQUEST_SOURCE + SOURCE_LABELS.length) {
             if (resultCode == RESULT_OK && data != null) {
                 onSourcePicked(requestCode - REQUEST_SOURCE, data.getData());
@@ -1080,6 +1097,43 @@ public class LauncherActivity extends Activity {
             atomic.failWrite(out);
             throw e;
         }
+    }
+
+    private void choosePerformanceExport() {
+        if (mBusy) return;
+        if (!new File(mDataRoot, "onyx-present.csv").isFile()) {
+            toast("No performance capture yet. Use Play (Performance capture).");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE, "onyx-performance-" + System.currentTimeMillis() + ".zip");
+        try {
+            startActivityForResult(intent, REQUEST_PERFORMANCE_EXPORT);
+        } catch (RuntimeException e) {
+            toast("No document picker available.");
+        }
+    }
+
+    private void exportPerformance(Uri uri) {
+        if (mBusy) return;
+        setBusy(true, "Exporting performance report...");
+        new Thread(() -> {
+            String message;
+            try {
+                OnyxPerformanceReport.write(this, mDataRoot, uri);
+                message = "Performance ZIP saved. Attach it to your chat.";
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "Performance export failed", e);
+                message = "Export failed: " + e.getMessage();
+            }
+            final String result = message;
+            mMain.post(() -> {
+                setBusy(false, null);
+                toast(result);
+            });
+        }, "OnyxPerformanceExport").start();
     }
 
     private void showEngineArguments() {
@@ -1330,6 +1384,10 @@ public class LauncherActivity extends Activity {
     }
 
     private void play(boolean debugLog) {
+        play(debugLog, false);
+    }
+
+    private void play(boolean debugLog, boolean performanceCapture) {
         if (mBusy) return;
         if (Installer.running()) {
             toast("The game is being installed.");
@@ -1349,6 +1407,7 @@ public class LauncherActivity extends Activity {
                 setBusy(false, null);
                 Intent intent = new Intent(this, LibertyActivity.class);
                 if (debugLog) intent.putExtra(LibertyActivity.EXTRA_DEBUG_LOG, true);
+                if (performanceCapture) intent.putExtra("onyx_capture", true);
                 android.content.SharedPreferences perf = perfTestPreferences();
                 intent.putExtra(LibertyActivity.EXTRA_SHADOWS_OFF, perf.getBoolean(PERF_SHADOWS_OFF, false));
                 intent.putExtra(LibertyActivity.EXTRA_HALF_DRAW_DISTANCE,
