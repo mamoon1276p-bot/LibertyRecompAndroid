@@ -268,6 +268,12 @@ public class LauncherActivity extends Activity {
         perfParams.topMargin = dp(10);
         left.addView(perfTest, perfParams);
 
+        Button advancedArgs = button("Advanced engine settings", false);
+        advancedArgs.setOnClickListener(v -> showEngineArguments());
+        LinearLayout.LayoutParams argsParams = new LinearLayout.LayoutParams(dp(260), dp(44));
+        argsParams.topMargin = dp(10);
+        left.addView(advancedArgs, argsParams);
+
         TextView debugNote = text("The debug log is saved to Android/data/" + getPackageName()
                 + "/files/" + DebugLog.DIRECTORY + "/. Attach the newest one when you open an issue "
                 + "on GitHub.", 11, R.color.picker_muted);
@@ -1040,6 +1046,134 @@ public class LauncherActivity extends Activity {
 
     private android.content.SharedPreferences perfTestPreferences() {
         return getSharedPreferences(PERF_PREFERENCES, Context.MODE_PRIVATE);
+    }
+
+    // The launcher owns its external files directory: no root or storage
+    // permission is needed to edit the same args.txt used by LibertyActivity.
+    private static final int MAX_ENGINE_ARGS_BYTES = 128 * 1024;
+
+    private String readEngineArguments(File file) throws IOException {
+        try (InputStream in = file.isFile()
+                ? new FileInputStream(file) : getAssets().open("default_args.txt");
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096];
+            int count;
+            while ((count = in.read(buffer)) != -1) {
+                if (out.size() + count > MAX_ENGINE_ARGS_BYTES)
+                    throw new IOException("Settings file is too large to edit.");
+                out.write(buffer, 0, count);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private void writeEngineArguments(File file, String value) throws IOException {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_ENGINE_ARGS_BYTES)
+            throw new IOException("Settings file is too large.");
+        android.util.AtomicFile atomic = new android.util.AtomicFile(file);
+        FileOutputStream out = atomic.startWrite();
+        try {
+            out.write(bytes);
+            atomic.finishWrite(out);
+        } catch (IOException | RuntimeException e) {
+            atomic.failWrite(out);
+            throw e;
+        }
+    }
+
+    private void showEngineArguments() {
+        if (gameProcessRunning()) {
+            new AlertDialog.Builder(this)
+                    .setMessage("Exit the game before editing launch settings.")
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
+        File args = new File(mDataRoot, "args.txt");
+        File backup = new File(mDataRoot, "args.txt.previous");
+        final String initial;
+        try {
+            initial = readEngineArguments(args);
+        } catch (IOException e) {
+            new AlertDialog.Builder(this).setMessage(e.toString())
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(16), dp(8), dp(16), dp(8));
+        panel.addView(text("One --name=value per line. Changes apply on next launch. "
+                + "Display menu settings may be overridden by matching launch arguments. "
+                + "Keep a copy before experimenting.", 12, R.color.picker_muted));
+        android.widget.EditText editor = new android.widget.EditText(this);
+        editor.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        editor.setTypeface(Typeface.MONOSPACE);
+        editor.setTextSize(12);
+        editor.setGravity(Gravity.TOP | Gravity.START);
+        editor.setMinLines(5);
+        editor.setMaxLines(10);
+        editor.setHorizontallyScrolling(false);
+        editor.setText(initial);
+        panel.addView(editor, matchWrap(dp(8)));
+
+        Button copy = button("Copy settings", false);
+        copy.setOnClickListener(v -> {
+            android.content.ClipboardManager clipboard =
+                    (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData
+                    .newPlainText("Engine arguments", editor.getText().toString()));
+        });
+        panel.addView(copy, matchWrap(dp(4)));
+        Button restore = button("Load previous settings", false);
+        restore.setEnabled(backup.isFile());
+        restore.setOnClickListener(v -> {
+            try {
+                editor.setText(readEngineArguments(backup));
+            } catch (IOException e) {
+                editor.setError(e.getMessage());
+            }
+        });
+        panel.addView(restore, matchWrap(dp(4)));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Advanced engine settings")
+                .setView(scroll)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", null).create();
+        dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(b -> {
+                    String edited = editor.getText().toString();
+                    if (edited.equals(initial)) {
+                        dialog.dismiss();
+                        return;
+                    }
+                    if (gameProcessRunning()) {
+                        editor.setError("Exit the game before saving.");
+                        return;
+                    }
+                    try {
+                        if (!initial.equals(readEngineArguments(args)))
+                            throw new IOException("Settings changed. Reopen the editor.");
+                        for (String line : edited.split("\\r?\\n")) {
+                            String trimmed = line.trim();
+                            if (!trimmed.isEmpty() && !trimmed.startsWith("#")
+                                    && (!trimmed.startsWith("--") || trimmed.indexOf('=') < 3))
+                                throw new IOException("Expected --name=value or a comment.");
+                        }
+                        writeEngineArguments(backup, initial);
+                        writeEngineArguments(args, edited);
+                        dialog.dismiss();
+                    } catch (IOException | RuntimeException e) {
+                        editor.setError(e.getMessage());
+                    }
+                }));
+        dialog.show();
+        if (dialog.getWindow() != null) dialog.getWindow().setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                        | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
 
     private void showPerformanceTestSettings() {
