@@ -262,6 +262,15 @@ public class LibertyActivity extends SDLActivity {
         // Adreno 650. env.txt may override it.
         setenv("TU_DEBUG", "sysmem");
         applyEnvironmentFile(new File(dataRoot, "env.txt"));
+        // Dedicated capture is independent of the verbose debug log.
+        boolean capture = getIntent() != null
+                && getIntent().getBooleanExtra("onyx_capture", false);
+        setenv("LIBERTY_ONYX_CAPTURE", capture ? "1" : "0");
+        if (capture) {
+            File previousCapture = new File(dataRoot, "onyx-present.csv");
+            if (previousCapture.exists() && !previousCapture.delete())
+                Log.w(TAG, "Could not remove previous performance capture");
+        }
         File argsFile = new File(dataRoot, "args.txt");
         if (!argsFile.isFile()) {
             // First launch: start from the tuned handheld profile bundled in
