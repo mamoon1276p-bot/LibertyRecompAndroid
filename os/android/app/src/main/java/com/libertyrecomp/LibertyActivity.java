@@ -173,6 +173,14 @@ public class LibertyActivity extends SDLActivity {
         } catch (IOException e) {
             Log.w(TAG, "writing the launch report failed", e);
         }
+        if (getIntent() != null && getIntent().getBooleanExtra("onyx_capture", false)) {
+            try (OutputStream out = new FileOutputStream(
+                    new File(mDataRoot, "onyx-capture-launch.txt"))) {
+                out.write(report.toString().getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                Log.w(TAG, "writing the capture launch report failed", e);
+            }
+        }
         Log.i(TAG, "launch report:\n" + report);
     }
 
@@ -267,9 +275,12 @@ public class LibertyActivity extends SDLActivity {
                 && getIntent().getBooleanExtra("onyx_capture", false);
         setenv("LIBERTY_ONYX_CAPTURE", capture ? "1" : "0");
         if (capture) {
-            File previousCapture = new File(dataRoot, "onyx-present.csv");
-            if (previousCapture.exists() && !previousCapture.delete())
-                Log.w(TAG, "Could not remove previous performance capture");
+            for (String name : new String[]{"onyx-present.csv", "onyx-capture-launch.txt",
+                    "onyx-capture-args.txt"}) {
+                File previous = new File(dataRoot, name);
+                if (previous.exists() && !previous.delete())
+                    Log.w(TAG, "Could not remove previous capture file: " + name);
+            }
         }
         File argsFile = new File(dataRoot, "args.txt");
         if (!argsFile.isFile()) {
@@ -295,6 +306,15 @@ public class LibertyActivity extends SDLActivity {
         // "Play (Debug Log)" from the launcher: the runtime logs at info level
         // and the whole process log is recorded into files/debug_logs/.
         applyPerformanceTestArguments(arguments);
+        if (capture) {
+            // Effective launch arguments, including the test settings.
+            try (OutputStream out = new FileOutputStream(
+                    new File(dataRoot, "onyx-capture-args.txt"))) {
+                out.write((String.join("\n", arguments) + "\n").getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                Log.w(TAG, "writing capture arguments failed", e);
+            }
+        }
         mDebugLog = getIntent() != null && getIntent().getBooleanExtra(EXTRA_DEBUG_LOG, false);
         if (mDebugLog) {
             arguments.removeIf(a -> a.startsWith("--diagnostics") || a.startsWith("--log_level"));
