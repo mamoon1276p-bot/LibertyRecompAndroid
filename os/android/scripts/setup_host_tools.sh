@@ -20,7 +20,8 @@ if [ ! -x dxc/bin/x64/dxc.exe ]; then
 fi
 if [ ! -x glslang/bin/glslangValidator.exe ]; then
   curl -fsSL -o glslang.zip "$GLSLANG_URL"
-  unzip -q -o glslang.zip -d glslang
+  # Git Bash on hosted Windows runners may not include unzip.
+  powershell -NoProfile -Command "Expand-Archive -Force glslang.zip glslang"
   cp glslang/bin/glslang.exe glslang/bin/glslangValidator.exe
 fi
 dxc/bin/x64/dxc.exe --version
