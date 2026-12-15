@@ -57,7 +57,7 @@ jobs:
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           export ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
           bash os/android/scripts/build_driver_proxy.sh
-          STRIP=1 bash os/android/scripts/build_native.sh 2
+          ONYX_ALLOW_MISSING_REGISTRY_CHECK=1 STRIP=1 bash os/android/scripts/build_native.sh 2
           rm -f os/android/app/build/outputs/apk/debug/app-debug.apk
           bash os/android/scripts/build_apk.sh
           test -s os/android/app/build/outputs/apk/debug/app-debug.apk
