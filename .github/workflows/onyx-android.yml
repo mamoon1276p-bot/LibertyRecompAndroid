@@ -1,0 +1,68 @@
+name: Onyx Android diagnostic APK
+
+on:
+  push:
+    branches: [onyx-performance]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onyx-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - name: Enable long checkout paths
+        shell: pwsh
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CMake and Ninja
+        run: python -m pip install 'cmake>=3.29,<5' ninja
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK and pinned NDK
+        shell: pwsh
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Timing statistics regression test
+        shell: bash
+        run: |
+          mkdir -p out/onyx-tests
+          javac -d out/onyx-tests os/android/app/src/main/java/com/libertyrecomp/OnyxTimingSummary.java os/android/tests/OnyxTimingSummaryTest.java
+          java -cp out/onyx-tests com.libertyrecomp.OnyxTimingSummaryTest
+      - name: Prepare pinned dependencies
+        run: python tools/setup_repo.py
+      - name: Build Android native libraries and APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="$(cygpath -u "$ANDROID_HOME")"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          bash os/android/scripts/build_driver_proxy.sh
+          STRIP=1 bash os/android/scripts/build_native.sh 2
+          rm -f os/android/app/build/outputs/apk/debug/app-debug.apk
+          bash os/android/scripts/build_apk.sh
+          test -s os/android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Upload debug-signed test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Liberty-Onyx-Probe1-APK
+          path: os/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
