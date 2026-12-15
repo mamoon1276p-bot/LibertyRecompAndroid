@@ -52,7 +52,14 @@ else
 fi
 echo "== building with $JOBS jobs"
 # Every behaviour-changing cvar must be in the hack registry (safe mode).
-python "$REPO/glue/rexglue-sdk-main/gta4-recomp/tools/check_hack_registry.py" || { echo "!! hack registry check failed"; exit 1; }
+HACK_REGISTRY_CHECK="$REPO/glue/rexglue-sdk-main/gta4-recomp/tools/check_hack_registry.py"
+if [ -f "$HACK_REGISTRY_CHECK" ]; then
+  python "$HACK_REGISTRY_CHECK" || { echo "!! hack registry check failed"; exit 1; }
+elif [ "${ONYX_ALLOW_MISSING_REGISTRY_CHECK:-0}" = "1" ]; then
+  echo "WARNING: upstream check_hack_registry.py is absent; registry coverage not verified. Diagnostic build only."
+else
+  echo "!! missing hack registry checker; restore it or explicitly opt into diagnostic build"; exit 1
+fi
 cmake --build "$BUILD_DIR" --target LibertyRecomp -- -j"$JOBS" || { echo "!! native build failed"; exit 1; }
 
 echo "== staging libraries"
