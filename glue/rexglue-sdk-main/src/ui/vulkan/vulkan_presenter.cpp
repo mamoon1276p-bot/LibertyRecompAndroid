@@ -45,6 +45,7 @@
 
 #if REX_PLATFORM_ANDROID
 #include <rex/ui/surface_android.h>
+#include "onyx_present_capture.h"
 #endif
 #if REX_PLATFORM_GNU_LINUX
 #include <rex/ui/surface_gnulinux.h>
@@ -1743,6 +1744,11 @@ void VulkanPresenter::PollPresentationTiming() {
                                                   actual_host, after);
     if (!match || (timing.desiredPresentTime &&
         timing.actualPresentTime < timing.desiredPresentTime)) continue;
+#if REX_PLATFORM_ANDROID
+    onyx::Capture().Record("feedback", diagnostic_swapchain_epoch_, match->serial,
+                           match->frame, match->fps, timing.actualPresentTime,
+                           match->queue_host_ns, 0);
+#endif
     if (match->generation == frame_pacer().generation() && match->fps == frame_pacer().fps())
       frame_pacer().ObservePhase(actual_host, after);
     // Driver-reported actual time is not GPU duration; retain both raw domains.
@@ -2962,6 +2968,15 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
   }
   if (present_result == VK_SUCCESS || present_result == VK_SUBOPTIMAL_KHR) {
     const uint64_t publication = guest_output_properties.provenance.publication_serial;
+#if REX_PLATFORM_ANDROID
+    if (guest_output_pass_recorded) {
+      const uint64_t end_ns = FramePacerNowNs();
+      onyx::Capture().Record("queue", diagnostic_swapchain_epoch_, publication,
+                             guest_output_properties.provenance.submitted_frame,
+                             pacing.fps, queue_host_ns, queue_host_ns,
+                             end_ns >= queue_host_ns ? end_ns - queue_host_ns : 0);
+    }
+#endif
     if (selected_generated_frame && !guest_output_pass_recorded) {
       // A successfully presented fallback clear is not delivery of the pair.
       // Keep the same stage pending and retry through the common pacer.
