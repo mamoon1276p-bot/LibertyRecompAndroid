@@ -74,8 +74,19 @@ final class OnyxPerformanceReport {
             if (powerData != null) entry(zip, "power.csv", powerData);
             optionalEntry(zip, new File(root, "onyx-threads.csv"), "threads.csv", MAX_CAPTURE_BYTES);
             optionalEntry(zip, new File(root, "onyx-profile-arm.txt"), "profile-arm.txt", MAX_METADATA_BYTES);
-            optionalEntry(zip, new File(root, "LibertyRecomp/Diagnostics/native-performance-latest.csv"),
-                    "native-performance.csv", MAX_CAPTURE_BYTES);
+            optionalEntry(zip, new File(root, "onyx-system.csv"), "system.csv", MAX_METADATA_BYTES);
+            optionalEntry(zip, new File(root, "onyx-streaming.csv"), "streaming.csv", MAX_METADATA_BYTES);
+            File diag = new File(root, "LibertyRecomp/Diagnostics");
+            File flat = new File(diag, "native-performance-latest.csv");
+            optionalEntry(zip, flat, "native-performance.csv", MAX_CAPTURE_BYTES);
+            // The native renderer publishes the flat file last, after all details.
+            if (flat.isFile()) {
+                for (String name : new String[]{"native-performance-cpu.csv",
+                        "native-performance-cpu-shaders.csv", "native-performance-frames.csv",
+                        "native-performance-meta.json"}) {
+                    optionalEntry(zip, new File(diag, name), name, MAX_CAPTURE_BYTES);
+                }
+            }
         }
     }
 }
