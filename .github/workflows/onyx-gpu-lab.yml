@@ -37,9 +37,6 @@ jobs:
           sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865"
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
       - name: Download verified Onyx V1.2 build
         uses: actions/download-artifact@v4
         with:
@@ -82,8 +79,54 @@ jobs:
             -std=c++17 -shared -fPIC -O2 -static-libstdc++ -Wl,-z,max-page-size=16384 \
             tools/onyx-gpu-lab/native/lab.cpp -landroid -ldl -o "$dest/libonyxlab.so"
           readelf -h "$dest/libonyxlab.so"
-      - name: Build standalone APK
-        run: gradle -p tools/onyx-gpu-lab assembleDebug --no-daemon
+      - name: Build standalone APK directly with Android SDK tools
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          platform="$ANDROID_HOME/platforms/android-35/android.jar"
+          lab="$PWD/tools/onyx-gpu-lab"
+          tmp="$RUNNER_TEMP/lab-apk"
+          mkdir -p "$tmp/classes" "$tmp/dex" "$lab/build/outputs/apk/debug"
+          # No external Java dependencies: compile and package without Gradle/Maven.
+          python - "$lab/src/main/AndroidManifest.xml" "$tmp/AndroidManifest.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          ET.register_namespace("android","http://schemas.android.com/apk/res/android")
+          root=ET.parse(sys.argv[1])
+          root.getroot().set("package","com.libertyrecomp.onyxgpulab")
+          # Activity names were previously resolved by Gradle namespace.
+          for node in root.findall(".//activity"):
+              key="{http://schemas.android.com/apk/res/android}name"
+              name=node.get(key)
+              if name.startswith("."):
+                  node.set(key,"com.libertyrecomp"+name)
+          root.write(sys.argv[2],encoding="utf-8",xml_declaration=True)
+          PY
+          "$sdk/aapt2" link -I "$platform" --manifest "$tmp/AndroidManifest.xml" \
+            --min-sdk-version 29 --target-sdk-version 35 --version-code 1 --version-name 0.1 \
+            -o "$tmp/base.apk"
+          find "$lab/src/main/java" -name '*.java' > "$tmp/sources.txt"
+          javac -source 8 -target 8 -encoding UTF-8 -bootclasspath "$platform" -d "$tmp/classes" @"$tmp/sources.txt"
+          jar cf "$tmp/classes.jar" -C "$tmp/classes" .
+          "$sdk/d8" --lib "$platform" --min-api 29 --output "$tmp/dex" "$tmp/classes.jar"
+          python - "$tmp" "$lab" <<'PY'
+          import pathlib,sys,zipfile
+          tmp,lab=map(pathlib.Path,sys.argv[1:])
+          with zipfile.ZipFile(tmp/"base.apk","a",compression=zipfile.ZIP_DEFLATED) as z:
+              for p in (tmp/"dex").glob("classes*.dex"):
+                  z.write(p,p.name)
+              for p in (lab/"src/main/jniLibs").rglob("*.so"):
+                  z.write(p,"lib/"+p.relative_to(lab/"src/main/jniLibs").as_posix(),compress_type=zipfile.ZIP_STORED)
+              for p in (lab/"src/main/assets").rglob("*"):
+                  if p.is_file():
+                      z.write(p,"assets/"+p.relative_to(lab/"src/main/assets").as_posix())
+          PY
+          "$sdk/zipalign" -P 16 -f 4 "$tmp/base.apk" "$tmp/aligned.apk"
+          keytool -genkeypair -keystore "$tmp/debug.jks" -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          out="$lab/build/outputs/apk/debug/onyx-gpu-lab-debug.apk"
+          "$sdk/apksigner" sign --ks "$tmp/debug.jks" --ks-pass pass:android --key-pass pass:android --out "$out" "$tmp/aligned.apk"
+          "$sdk/apksigner" verify --verbose "$out"
+          "$sdk/aapt2" dump badging "$out"
       - name: Validate APK contents
         run: |
           set -euo pipefail
