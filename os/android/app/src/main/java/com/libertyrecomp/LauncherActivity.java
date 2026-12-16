@@ -275,6 +275,12 @@ public class LauncherActivity extends Activity {
         argsParams.topMargin = dp(10);
         left.addView(advancedArgs, argsParams);
 
+        Button ultimate = button("Onyx Ultimate controls", false);
+        ultimate.setOnClickListener(v -> showUltimateControls());
+        LinearLayout.LayoutParams ultimateParams = new LinearLayout.LayoutParams(dp(260), dp(44));
+        ultimateParams.topMargin = dp(10);
+        left.addView(ultimate, ultimateParams);
+
         Button capture = button("Play (Performance capture)", false);
         capture.setOnClickListener(v -> play(false, true));
         LinearLayout.LayoutParams captureParams = new LinearLayout.LayoutParams(dp(260), dp(44));
@@ -1136,6 +1142,27 @@ public class LauncherActivity extends Activity {
         }, "OnyxPerformanceExport").start();
     }
 
+    private void showUltimateControls() {
+        final android.content.SharedPreferences prefs = perfTestPreferences();
+        int mask = prefs.getInt(OnyxEngineOptions.KEY, OnyxEngineOptions.DEFAULT);
+        boolean[] checked = new boolean[OnyxEngineOptions.FLAGS.length];
+        for (int i = 0; i < checked.length; i++)
+            checked[i] = OnyxEngineOptions.enabled(mask, OnyxEngineOptions.FLAGS[i]);
+        new AlertDialog.Builder(this)
+            .setTitle("Onyx Ultimate - next launch")
+            .setMultiChoiceItems(OnyxEngineOptions.LABELS, checked,
+                (dialog, which, value) -> checked[which] = value)
+            .setNeutralButton("Reset recommended", (dialog, which) ->
+                prefs.edit().putInt(OnyxEngineOptions.KEY, OnyxEngineOptions.DEFAULT).apply())
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save", (dialog, which) -> {
+                int result = 0;
+                for (int i = 0; i < checked.length; i++)
+                    if (checked[i]) result |= OnyxEngineOptions.FLAGS[i];
+                prefs.edit().putInt(OnyxEngineOptions.KEY, result).apply();
+            }).show();
+    }
+
     private void showEngineArguments() {
         if (gameProcessRunning()) {
             new AlertDialog.Builder(this)
@@ -1409,6 +1436,8 @@ public class LauncherActivity extends Activity {
                 if (debugLog) intent.putExtra(LibertyActivity.EXTRA_DEBUG_LOG, true);
                 if (performanceCapture) intent.putExtra("onyx_capture", true);
                 android.content.SharedPreferences perf = perfTestPreferences();
+                intent.putExtra(OnyxEngineOptions.KEY,
+                        perf.getInt(OnyxEngineOptions.KEY, OnyxEngineOptions.DEFAULT));
                 intent.putExtra(LibertyActivity.EXTRA_SHADOWS_OFF, perf.getBoolean(PERF_SHADOWS_OFF, false));
                 intent.putExtra(LibertyActivity.EXTRA_HALF_DRAW_DISTANCE,
                         perf.getBoolean(PERF_HALF_DRAW_DISTANCE, false));
