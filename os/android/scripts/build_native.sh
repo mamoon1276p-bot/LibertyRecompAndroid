@@ -18,11 +18,37 @@ python "$APP_DIR/scripts/materialize_symlinks.py"
 # inline LSE atomics instead of outline-atomic calls, and native ELF TLS
 # (API 29+) instead of emulated TLS. Both are hot in the guest thread.
 CPU_FLAGS="-march=armv8.2-a -fno-emulated-tls"
-if [ ! -f "$BUILD_DIR/build.ninja" ] || ! grep -q -- "-fno-emulated-tls" "$BUILD_DIR/CMakeCache.txt"; then
+# Tune scheduling without raising the baseline ARM instruction-set requirement.
+if [ -n "${ONYX_CPU_TUNE:-}" ]; then
+  if printf 'int onyx_tune_probe;\n' | "$NDK_BIN/clang" --target=aarch64-linux-android28 \
+      -march=armv8.2-a "-mtune=$ONYX_CPU_TUNE" -x c -fsyntax-only -; then
+    CPU_FLAGS="$CPU_FLAGS -mtune=$ONYX_CPU_TUNE"
+  else
+    echo "WARNING: CPU tune unsupported; retaining baseline flags"
+  fi
+fi
+LAUNCHER=""
+if [ "${ONYX_ENABLE_COMPILER_CACHE:-0}" = "1" ] && command -v sccache >/dev/null 2>&1; then
+  probe="$(mktemp -d)"
+  printf 'int onyx_cache_probe(void) { return 1; }\n' > "$probe/probe.c"
+  if sccache "$NDK_BIN/clang.exe" --target=aarch64-linux-android28 -c "$probe/probe.c" -o "$probe/probe.o"; then
+    LAUNCHER="$(cygpath -m "$(command -v sccache)")"
+  else
+    echo "WARNING: compiler cache probe failed; using direct clang"
+  fi
+  rm -rf "$probe"
+fi
+echo "CPU flags: $CPU_FLAGS; launcher: ${LAUNCHER:-direct clang}"
+# Reconfigure on each invocation so changed flags and launchers cannot be
+# hidden by stale CMakeCache.txt. Ninja still reuses unchanged local objects.
+if true; then
   echo "== configuring $BUILD_TYPE in $BUILD_DIR"
   cmake -S "$REPO" -B "$BUILD_DIR" -G Ninja \
     -DCMAKE_C_FLAGS="$CPU_FLAGS" \
     -DCMAKE_CXX_FLAGS="$CPU_FLAGS" \
+    -DCMAKE_C_COMPILER_LAUNCHER="$LAUNCHER" \
+    -DCMAKE_CXX_COMPILER_LAUNCHER="$LAUNCHER" \
+    -DONYX_RENDERER_O3="${ONYX_RENDERER_O3:-OFF}" \
     -DCMAKE_TOOLCHAIN_FILE="$REPO/toolchains/android.cmake" \
     -DANDROID_NDK="$ANDROID_NDK" \
     -DANDROID_ABI=arm64-v8a \
@@ -60,7 +86,21 @@ elif [ "${ONYX_ALLOW_MISSING_REGISTRY_CHECK:-0}" = "1" ]; then
 else
   echo "!! missing hack registry checker; restore it or explicitly opt into diagnostic build"; exit 1
 fi
-cmake --build "$BUILD_DIR" --target LibertyRecomp -- -j"$JOBS" || { echo "!! native build failed"; exit 1; }
+if [ -n "$LAUNCHER" ]; then
+  build_log="$BUILD_DIR/onyx-build.log"
+  if ! cmake --build "$BUILD_DIR" --target LibertyRecomp -- -j"$JOBS" 2>&1 | tee "$build_log"; then
+    if grep -qiE 'sccache: error|failed to execute.*sccache|sccache.*server.*(failed|error)' "$build_log"; then
+      echo "WARNING: cache infrastructure failed; retrying native build without compiler launcher"
+      cmake -S "$REPO" -B "$BUILD_DIR" -DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER=
+      cmake --build "$BUILD_DIR" --target LibertyRecomp -- -j"$JOBS"
+    else
+      echo "!! native build failed"; exit 1
+    fi
+  fi
+  sccache --show-stats || true
+else
+  cmake --build "$BUILD_DIR" --target LibertyRecomp -- -j"$JOBS" || { echo "!! native build failed"; exit 1; }
+fi
 
 echo "== staging libraries"
 mkdir -p "$JNILIBS"
