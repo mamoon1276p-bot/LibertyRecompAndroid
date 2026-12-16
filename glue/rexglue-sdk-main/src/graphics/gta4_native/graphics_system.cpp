@@ -147,6 +147,11 @@ REXCVAR_DEFINE_STRING(gta4_depth_handoff_transport, "buffer", "GTA IV/Graphics/N
                       "experimental attachment load/store preservation")
     .allowed({"buffer", "attachment"});
 
+REXCVAR_DEFINE_BOOL(onyx_fast_recorder, true, "GTA IV/Performance",
+                    "Avoid inactive diagnostic work and reuse already validated clean captures");
+REXCVAR_DEFINE_UINT32(onyx_texture_retention_frames, 600, "GTA IV/Performance",
+                      "Optional texture retention when the driver reports ample budget")
+    .range(600, 1200);
 REXCVAR_DEFINE_BOOL(gta4_native_async_constant_release, true, "GTA IV/Graphics/Native Renderer",
                     "Release a completed frame's constant versions on a background thread");
 REXCVAR_DEFINE_BOOL(gta4_native_fast_capacity, true, "GTA IV/Graphics/Native Renderer",
@@ -5358,6 +5363,15 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
   }
   if (can_reuse_clean_capture) {
     const auto& clean_cache_entry = matching_cache_entry;
+    // The direct-mapped front cache can collide. Reuse the same once-per-frame
+    // validation contract on the locked-map fallback, not just on a slot hit.
+    if (REXCVAR_GET(onyx_fast_recorder) &&
+        REXCVAR_GET(gta4_native_buffer_validation_per_frame) &&
+        clean_cache_entry->last_used_frame.load(std::memory_order_relaxed) ==
+            g_native_memory_profile_event_frame.load(std::memory_order_relaxed)) {
+      remember(clean_cache_entry);
+      return clean_cache_entry;
+    }
     buffer_fast_path_request_count_.fetch_add(1, std::memory_order_relaxed);
     const size_t validation_offset =
         clean_cache_entry->shadow_validation_offset.load(std::memory_order_relaxed);
@@ -20419,13 +20433,29 @@ void Gta4NativeGraphicsSystem::EvictNativeTextureImages(uint32_t submitted_frame
     texture_budget_pressure_active_ = pressure_after_poll;
   }
 
+  // Never extend retention if the budget is unknown, explicitly capped,
+  // or a heap is above 70% usage. Allocation-recovery behavior is unchanged.
+  uint32_t retention_frames = kNativeTextureCacheRetentionFrames;
+  bool ample_budget = !allocation_recovery && budgets.available &&
+                      !configured_limit_bytes && !texture_budget_pressure_active_;
+  bool measured_heap = false;
+  for (uint32_t heap = 0; heap < budgets.heap_count; ++heap) {
+    if (!texture_heap_seen[heap]) continue;
+    measured_heap = true;
+    if (!budgets.budget[heap] ||
+        budgets.usage[heap] > budgets.budget[heap] / 10 * 7) ample_budget = false;
+  }
+  if (ample_budget && measured_heap) {
+    retention_frames = REXCVAR_GET(onyx_texture_retention_frames);
+  }
+
   std::vector<Candidate> candidates;
   auto consider = [&](uint64_t generation, const NativeTextureImage* image) {
     if (!image || !image->source ||
         !CanDiscardNativeTextureImageContents(image->source->gpu_produced, !image->source->payload.empty()) ||
         protected_texture_generations_.contains(generation)) return;
     if (!allocation_recovery && !ShouldEvictNativeTextureCandidate(false, true, submitted_frame,
-          image->last_used_frame, kNativeTextureCacheRetentionFrames)) return;
+          image->last_used_frame, retention_frames)) return;
     candidates.push_back({{image->last_use_serial, generation}, image->memory_heap, image->allocation_size});
   };
   if (allocation_recovery) {
@@ -20489,7 +20519,7 @@ void Gta4NativeGraphicsSystem::EvictNativeTextureImages(uint32_t submitted_frame
       if (!allocation_recovery &&
           !ShouldEvictNativeTextureCandidate(false, budget_pressure, submitted_frame,
                                              image->second->last_used_frame,
-                                             kNativeTextureCacheRetentionFrames)) {
+                                             retention_frames)) {
         continue;
       }
 
@@ -20503,7 +20533,7 @@ void Gta4NativeGraphicsSystem::EvictNativeTextureImages(uint32_t submitted_frame
             allocation_recovery ? "allocation-recovery" : budget_pressure ? "budget-pressure" : "unused-age",
             fmt::format("poll-frame={} retention={} pressure={} recovery={} heap={} heap-usage={} heap-budget={} "
                         "configured-cap={} protected=false candidates={} queued={}",
-                submitted_frame, kNativeTextureCacheRetentionFrames, budget_pressure, allocation_recovery,
+                submitted_frame, retention_frames, budget_pressure, allocation_recovery,
                 candidate.memory_heap, candidate.memory_heap < budgets.heap_count ? budgets.usage[candidate.memory_heap] : 0,
                 candidate.memory_heap < budgets.heap_count ? budgets.budget[candidate.memory_heap] : 0,
                 configured_limit_bytes, candidates.size(), render_queue_.size()));
@@ -31406,6 +31436,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
     constexpr uint64_t kDeferredLightingPs9Hash = 0x23C88DA6F953E36Bull;
     constexpr uint32_t kFillerVolumePointTechnique = 11;
     const std::string ps9_stencil_probe = REXCVAR_GET(gta4_native_light_ps9_stencil_probe);
+    const bool legacy_ps9_bypass = REXCVAR_GET(gta4_native_light_ps9_stencil_bypass);
     const bool ps9_accumulation_draw =
         queued_command.light_trace_technique == kFillerVolumePointTechnique &&
         queued_command.light_trace_mode == 0 && queued_command.pipeline_state &&
@@ -31413,7 +31444,9 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         queued_command.pipeline_state->pixel_shader_resource &&
         queued_command.pipeline_state->pixel_shader_resource->hash == kDeferredLightingPs9Hash;
     uint64_t ps9_probe_instance = 0;
-    if (ps9_accumulation_draw && queued_command.shader_state &&
+    if ((!REXCVAR_GET(onyx_fast_recorder) || legacy_ps9_bypass ||
+         ps9_stencil_probe != "original") &&
+        ps9_accumulation_draw && queued_command.shader_state &&
         queued_command.shader_state->vertex_constants) {
       const std::shared_ptr<const std::vector<uint8_t>> vertex_constants =
           profile::CpuCall(profile::CpuOp::kConstantMaterialize, [&] { return AuthoritativeConstantState::Materialize(queued_command.shader_state->vertex_constants); });
@@ -31423,7 +31456,6 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         ps9_probe_instance = StableDeferredLocalLightInstanceId(*vertex_constants, *constant_base);
       }
     }
-    const bool legacy_ps9_bypass = REXCVAR_GET(gta4_native_light_ps9_stencil_bypass);
     const bool targeted_ps9_probe =
         ps9_probe_instance == kApartmentBulbX890Instance && ps9_stencil_probe != "original";
     if (ps9_accumulation_draw && (legacy_ps9_bypass || targeted_ps9_probe)) {
