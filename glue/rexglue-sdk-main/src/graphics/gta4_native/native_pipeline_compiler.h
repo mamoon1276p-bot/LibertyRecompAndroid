@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -33,19 +34,30 @@ class NativePipelineCompiler {
     if (stopping_) {
       return false;
     }
-    if (jobs_.contains(key)) {
+    if (const auto found = jobs_.find(key); found != jobs_.end()) {
+      if (demanded) {
+        found->second->demanded = true;
+        PromoteLocked(key);
+      }
       return true;
     }
     if (jobs_.size() >= capacity_) {
       if (!demanded || queue_.empty()) {
         return false;
       }
-      // Drop only an unstarted speculative recipe to admit an exact first use.
-      jobs_.erase(queue_.back());
-      queue_.pop_back();
+      // Never evict a demanded or claimed job: its caller may already be
+      // waiting. Only unstarted speculative recipes are discardable.
+      const auto victim = std::find_if(queue_.rbegin(), queue_.rend(), [&](const Key& queued) {
+        const auto& job = jobs_.at(queued);
+        return !job->demanded && !job->claimed;
+      });
+      if (victim == queue_.rend()) return false;
+      jobs_.erase(*victim);
+      queue_.erase(std::prev(victim.base()));
     }
     auto job = std::make_shared<Job>();
     job->compile = std::move(compile);
+    job->demanded = demanded;
     jobs_.emplace(key, job);
     if (demanded) {
       queue_.push_front(key);
@@ -65,14 +77,13 @@ class NativePipelineCompiler {
       return std::nullopt;
     }
     const auto job = found->second;
+    if (job->claimed) return std::nullopt;
     if (wait && !job->result) {
-      const auto queued = std::find(queue_.begin(), queue_.end(), key);
-      if (queued != queue_.end() && queued != queue_.begin()) {
-        queue_.erase(queued);
-        queue_.push_front(key);
-      }
-      changed_.notify_all();
+      job->claimed = true;
+      job->demanded = true;
+      PromoteLocked(key);
       changed_.wait(lock, [&] { return job->result.has_value() || stopping_; });
+      job->claimed = false;
     }
     if (!job->result) {
       return std::nullopt;
@@ -86,7 +97,7 @@ class NativePipelineCompiler {
     std::lock_guard lock(mutex_);
     std::vector<std::pair<Key, Result>> completed;
     for (auto it = jobs_.begin(); it != jobs_.end();) {
-      if (it->second->result) {
+      if (it->second->result && !it->second->claimed) {
         completed.emplace_back(it->first, std::move(*it->second->result));
         it = jobs_.erase(it);
       } else {
@@ -120,7 +131,19 @@ class NativePipelineCompiler {
   struct Job {
     Compile compile;
     std::optional<Result> result;
+    bool demanded = false;
+    bool claimed = false;
   };
+
+  void PromoteLocked(const Key& key) {
+    const auto queued = std::find(queue_.begin(), queue_.end(), key);
+    if (queued != queue_.end() && queued != queue_.begin()) {
+      queue_.erase(queued);
+      queue_.push_front(key);
+    }
+    changed_.notify_all();
+  }
+
   void Run() {
     std::unique_lock lock(mutex_);
     for (;;) {
