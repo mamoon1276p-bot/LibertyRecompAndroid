@@ -1,0 +1,109 @@
+name: Onyx GPU Lab 0.1
+
+on:
+  push:
+    branches: [onyx-gpu-lab]
+    paths: ['tools/onyx-gpu-lab/**', '.github/workflows/onyx-gpu-lab.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: onyx-gpu-lab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            os/android/native
+            tools/onyx-gpu-lab
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Install SDK and NDK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Download verified Onyx V1.2 build
+        uses: actions/download-artifact@v4
+        with:
+          name: Onyx-Vulkan-V1.2-A825
+          run-id: 49753181811
+          github-token: ${{ github.token }}
+          path: driver
+      - name: Validate and stage driver
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib,json,pathlib,shutil,zipfile
+          p=pathlib.Path("driver/Onyx-Vulkan-V1.2.zip")
+          info=json.loads(pathlib.Path("driver/build-info.json").read_text())
+          assert hashlib.sha256(p.read_bytes()).hexdigest()==info["zip_sha256"]
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert json.loads(z.read("meta.json"))["libraryName"]=="libvulkan_onyx.so"
+              assert hashlib.sha256(z.read("libvulkan_onyx.so")).hexdigest()==info["driver_sha256"]
+          out=pathlib.Path("tools/onyx-gpu-lab/src/main/assets")
+          out.mkdir(parents=True,exist_ok=True)
+          shutil.copyfile(p,out/"driver.zip")
+          PY
+      - name: Build same driver proxy as Liberty
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/29.0.14206865"
+          cmake -S os/android/native -B "$RUNNER_TEMP/proxy" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/proxy" --parallel 4
+          cmake --install "$RUNNER_TEMP/proxy" --prefix "$RUNNER_TEMP/proxy-install"
+          dest="$PWD/tools/onyx-gpu-lab/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$dest"
+          for name in libvulkan.so libmain_hook.so libhook_impl.so libc11_threads_compat.so; do
+            cp "$RUNNER_TEMP/proxy-install/lib/arm64-v8a/$name" "$dest/"
+          done
+          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang++" \
+            -std=c++17 -shared -fPIC -O2 -static-libstdc++ -Wl,-z,max-page-size=16384 \
+            tools/onyx-gpu-lab/native/lab.cpp -landroid -ldl -o "$dest/libonyxlab.so"
+          readelf -h "$dest/libonyxlab.so"
+      - name: Build standalone APK
+        run: gradle -p tools/onyx-gpu-lab assembleDebug --no-daemon
+      - name: Validate APK contents
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          apk="$(find tools/onyx-gpu-lab/build/outputs/apk/debug -name '*.apk' -print -quit)"
+          test -s "$apk"
+          cp "$apk" dist/Onyx-GPU-Lab-0.1.apk
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("dist/Onyx-GPU-Lab-0.1.apk") as z:
+              assert z.testzip() is None
+              for name in ("libvulkan.so","libonyxlab.so","libmain_hook.so","libhook_impl.so","libc11_threads_compat.so"):
+                  assert "lib/arm64-v8a/"+name in z.namelist()
+              assert "assets/driver.zip" in z.namelist()
+          PY
+          cp driver/build-info.json dist/driver-build-info.json
+          cp driver/Mesa-license.rst dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Onyx-GPU-Lab-0.1
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
