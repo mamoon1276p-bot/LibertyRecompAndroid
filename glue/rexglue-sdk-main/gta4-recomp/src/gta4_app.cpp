@@ -51,6 +51,7 @@
 #include <sys/ioctl.h>
 #include <sys/system_properties.h>
 #include <cstdio>
+#include <cstdlib>
 #include <unistd.h>
 #include <cctype>
 #include <dirent.h>
@@ -809,8 +810,8 @@ void GTA4App::OnPreSetup(rex::RuntimeConfig& config) {
 }
 
 #if REX_PLATFORM_ANDROID
-// Off by default: on the Adreno 650 handheld it made the pinned threads faster
-// but not the frame rate (the GPU and the recorder bound it).
+// Onyx Engine2 experiment: keep at most two busy threads eligible for the fast
+// CPU cluster, with reversible masks and no exclusive reservation.
 REXCVAR_DECLARE(uint32_t, gta4_thread_pinning);
 REXCVAR_DEFINE_BOOL(android_pin_hot_threads, true, "GTA IV/Performance",
                     "Keep the busiest threads (renderer stages, game logic) on the big CPU cores");
@@ -1054,6 +1055,36 @@ void StartHotThreadPinning() {
   }).detach();
 }
 
+// One bounded, sparse renderer capture, separate from the initial warm-up.
+void StartOnyxRendererCapture() {
+  const char* flag = std::getenv("LIBERTY_ONYX_CAPTURE");
+  if (!flag || std::string(flag) != "1") return;
+  std::thread([] {
+    std::this_thread::sleep_for(std::chrono::seconds(60));
+    for (int attempt = 0; attempt < 12; ++attempt) {
+      using StartFn = int (*)();
+      void* plugin = dlopen("librexgpu-gta4-native.so", RTLD_NOW | RTLD_NOLOAD);
+      auto start = plugin ? reinterpret_cast<StartFn>(
+          dlsym(plugin, "rex_gta4_native_profile_start")) : nullptr;
+      const bool armed = start && start();
+      if (plugin) dlclose(plugin);
+      if (armed) {
+        const char* root = std::getenv("XDG_DATA_HOME");
+        if (root && *root) {
+          if (FILE* f = std::fopen((std::string(root) + "/onyx-profile-arm.txt").c_str(), "w")) {
+            const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            std::fprintf(f, "request_clock_ns=%lld\n", static_cast<long long>(ns));
+            std::fclose(f);
+          }
+        }
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::seconds(5));
+    }
+  }).detach();
+}
+
 // Tuning without a relaunch: files/live_cvars.txt is re-read whenever it
 // changes, one --name=value per line. Settings the title latches at startup
 // still need a restart; per-frame ones (draw distance, density) apply live.
@@ -1108,6 +1139,7 @@ void GTA4App::OnPostSetup() {
   StartLiveCvarWatcher(rex::filesystem::GetUserFolder() / "live_cvars.txt");
   StartHotThreadPinning();
   StartThermalLog();
+  StartOnyxRendererCapture();
 #endif
   gta4::presentation::InitializeOptions();
   rex::graphics::gta4_native::InitializeAntiAliasingController();
