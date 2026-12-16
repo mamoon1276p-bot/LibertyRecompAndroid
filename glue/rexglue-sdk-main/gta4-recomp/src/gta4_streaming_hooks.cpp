@@ -342,6 +342,19 @@ void FinishTrace() {
   event_count = 0;
 }
 
+bool TryStatsSnapshot(StatsSnapshot& out) {
+  std::unique_lock lock(records_mutex, std::try_to_lock);
+  if (!lock.owns_lock()) return false;
+  out.epoch = epoch.load(std::memory_order_relaxed);
+  if (!out.epoch) return false;
+  out.pending = pending_count.load(std::memory_order_relaxed);
+  out.latency_ns = observed_world_latency.load(std::memory_order_relaxed);
+  out.reloads = reloads;
+  out.state_changes = state_changes;
+  out.world_requests = world_requests;
+  return true;
+}
+
 void Initialize(uint8_t* base) {
   (void)base;
   std::lock_guard lock(records_mutex);
