@@ -59,6 +59,10 @@ REXCVAR_DEFINE_DOUBLE(android_thermal_guard_cool_c, 68.0, "GTA IV/Performance",
     .range(40.0, 100.0);
 
 REXCVAR_DECLARE(double, gta4_draw_distance_scale);
+REXCVAR_DECLARE(uint32_t, gta4_frame_limit);
+
+REXCVAR_DEFINE_BOOL(onyx_adaptive_perf_hint, true, "GTA IV/Performance",
+                    "Match Android CPU hint cadence to the frame cap, up to a 60 FPS target");
 
 namespace {
 
@@ -114,7 +118,14 @@ float GpuTemperature() {
   return value;
 }
 
-std::vector<pid_t> BusiestThreads(std::unordered_map<pid_t, int64_t>& previous, size_t count) {
+struct RankSample {
+  int64_t total_cpu_ns = 0;
+  int64_t max_thread_cpu_ns = 0;
+  size_t measured_threads = 0;
+};
+
+std::vector<pid_t> BusiestThreads(std::unordered_map<pid_t, int64_t>& previous, size_t count,
+                                  RankSample& sample) {
   std::vector<std::pair<int64_t, pid_t>> usage;
   std::unordered_map<pid_t, int64_t> current;
   if (DIR* directory = opendir("/proc/self/task")) {
@@ -130,6 +141,11 @@ std::vector<pid_t> BusiestThreads(std::unordered_map<pid_t, int64_t>& previous, 
     closedir(directory);
   }
   previous.swap(current);
+  for (const auto& entry : usage) {
+    sample.total_cpu_ns += entry.first;
+    sample.max_thread_cpu_ns = std::max(sample.max_thread_cpu_ns, entry.first);
+    ++sample.measured_threads;
+  }
   std::sort(usage.rbegin(), usage.rend());
   std::vector<pid_t> result;
   for (size_t i = 0; i < usage.size() && i < count; ++i) {
@@ -139,6 +155,59 @@ std::vector<pid_t> BusiestThreads(std::unordered_map<pid_t, int64_t>& previous, 
   }
   std::sort(result.begin(), result.end());
   return result;
+}
+
+// Cap the experimental target at 60, even with the game unlocked or capped at
+// 120. This avoids asking for unsustainable 120 FPS clocks on a phone.
+constexpr uint32_t HintFps(uint32_t cap, bool adaptive) {
+  return adaptive ? (cap == 0 || cap >= 60 ? 60 : std::max(cap, 30u)) : 30;
+}
+static_assert(HintFps(30, true) == 30 && HintFps(40, true) == 40 &&
+              HintFps(60, true) == 60 && HintFps(120, true) == 60 &&
+              HintFps(0, true) == 60 && HintFps(120, false) == 30);
+
+uint32_t CurrentHintFps() {
+  return HintFps(REXCVAR_GET(gta4_frame_limit), REXCVAR_GET(onyx_adaptive_perf_hint));
+}
+
+int64_t HintTargetNs(uint32_t fps) {
+  return int64_t(std::clamp(REXCVAR_GET(android_perf_hint_target_ms) * 30.0 / fps,
+                            8.0, 33.0) * 1e6);
+}
+
+int64_t ReadLong(const char* path) {
+  long long value = -1;
+  if (FILE* file = std::fopen(path, "r")) {
+    if (std::fscanf(file, "%lld", &value) != 1) value = -1;
+    std::fclose(file);
+  }
+  return value;
+}
+
+int64_t ReadRssKb() {
+  long long rss = -1;
+  if (FILE* file = std::fopen("/proc/self/status", "r")) {
+    char line[256];
+    while (std::fgets(line, sizeof(line), file)) {
+      if (std::sscanf(line, "VmRSS: %lld kB", &rss) == 1) break;
+    }
+    std::fclose(file);
+  }
+  return rss;
+}
+
+FILE* OpenPowerCapture() {
+  const char* capture = std::getenv("LIBERTY_ONYX_CAPTURE");
+  const char* root = std::getenv("XDG_DATA_HOME");
+  if (!capture || std::string(capture) != "1" || !root || !*root) return nullptr;
+  FILE* file = std::fopen((std::string(root) + "/onyx-power.csv").c_str(), "w");
+  if (file) {
+    std::fputs("clock_ns,interval_ns,frame_cap,hint_fps,hint_target_ns,hint_active,"
+               "sampled_threads,cpu_total_ns,cpu_busiest_ns,rss_kb,gpu_clock_raw,"
+               "gpu_temp_c,thermal_headroom\n", file);
+    std::fflush(file);
+  }
+  return file;
 }
 
 void PowerLoop() {
@@ -154,7 +223,9 @@ void PowerLoop() {
                       manager ? "available" : "unavailable", thermal ? "available" : "unavailable");
 
   using Clock = std::chrono::steady_clock;
-  constexpr auto kPeriod = std::chrono::microseconds(33333);
+  uint32_t hint_fps = CurrentHintFps();
+  auto period = std::chrono::microseconds(1000000 / hint_fps);
+  FILE* power_capture = OpenPowerCapture();
   constexpr auto kRankInterval = std::chrono::seconds(2);
   APerformanceHintSession* session = nullptr;
   std::vector<pid_t> threads;
@@ -162,7 +233,9 @@ void PowerLoop() {
   std::unordered_map<pid_t, int64_t> rank_times;
   int64_t target_ns = 0;
   auto next_rank = Clock::now();
-  auto next_tick = Clock::now() + kPeriod;
+  auto previous_rank = next_rank;
+  auto next_thermal = next_rank;
+  auto next_tick = Clock::now() + period;
   auto next_log = Clock::now() + std::chrono::seconds(10);
   float headroom = __builtin_nanf("");
   float gpu_temperature = __builtin_nanf("");
@@ -173,8 +246,19 @@ void PowerLoop() {
   for (;;) {
     std::this_thread::sleep_until(next_tick);
     const auto now = Clock::now();
-    next_tick += kPeriod;
-    if (next_tick < now) next_tick = now + kPeriod;  // fell behind (suspended): resynchronize
+    const uint32_t wanted_fps = CurrentHintFps();
+    if (wanted_fps != hint_fps) {
+      hint_fps = wanted_fps;
+      period = std::chrono::microseconds(1000000 / hint_fps);
+      next_tick = now + period;
+      std::fill(thread_times.begin(), thread_times.end(), -1);
+    } else {
+      next_tick += period;
+      if (next_tick < now) {
+        next_tick = now + period;
+        std::fill(thread_times.begin(), thread_times.end(), -1);
+      }
+    }
 
     const bool enabled = manager && REXCVAR_GET(android_perf_hint);
     if (!enabled && session) {
@@ -184,20 +268,43 @@ void PowerLoop() {
 
     if (now >= next_rank) {
       next_rank = now + kRankInterval;
-      const std::vector<pid_t> busiest = BusiestThreads(rank_times, 4);
-      if (enabled && busiest != threads) {
+      RankSample sample{};
+      const std::vector<pid_t> busiest = BusiestThreads(rank_times, 4, sample);
+      const int64_t interval_ns =
+          std::chrono::duration_cast<std::chrono::nanoseconds>(now - previous_rank).count();
+      previous_rank = now;
+      if (enabled && (busiest != threads || (!session && !busiest.empty()))) {
         if (session) api.close_session(session);
         session = nullptr;
         threads = busiest;
         thread_times.assign(threads.size(), -1);
         if (!threads.empty()) {
           std::vector<int32_t> ids(threads.begin(), threads.end());
-          target_ns = int64_t(REXCVAR_GET(android_perf_hint_target_ms) * 1e6);
+          target_ns = HintTargetNs(hint_fps);
           session = api.create_session(manager, ids.data(), ids.size(), target_ns);
         }
       }
-      headroom = thermal ? api.thermal_headroom(thermal, 10) : __builtin_nanf("");  // 10 s ahead
+      // Android thermal headroom should not be queried more than once per 10 s.
+      if (now >= next_thermal) {
+        next_thermal = now + std::chrono::seconds(10);
+        headroom = thermal ? api.thermal_headroom(thermal, 10) : __builtin_nanf("");
+      }
       gpu_temperature = GpuTemperature();
+      if (power_capture && sample.measured_threads && interval_ns > 0) {
+        const auto clock_ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+        int64_t gpu_clock = ReadLong("/sys/class/kgsl/kgsl-3d0/gpuclk");
+        if (gpu_clock < 0) gpu_clock = ReadLong("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq");
+        std::fprintf(power_capture, "%lld,%lld,%u,%u,%lld,%d,%zu,%lld,%lld,%lld,%lld,%.2f,%.3f\n",
+                     static_cast<long long>(clock_ns), static_cast<long long>(interval_ns),
+                     REXCVAR_GET(gta4_frame_limit), hint_fps,
+                     static_cast<long long>(HintTargetNs(hint_fps)), session ? 1 : 0,
+                     sample.measured_threads, static_cast<long long>(sample.total_cpu_ns),
+                     static_cast<long long>(sample.max_thread_cpu_ns),
+                     static_cast<long long>(ReadRssKb()), static_cast<long long>(gpu_clock),
+                     gpu_temperature, headroom);
+        std::fflush(power_capture);
+      }
       bool hot = false, cool = false;
       if (headroom == headroom) {
         hot = headroom >= 0.95f;
@@ -230,10 +337,15 @@ void PowerLoop() {
     }
 
     if (session) {
-      const int64_t wanted = int64_t(REXCVAR_GET(android_perf_hint_target_ms) * 1e6);
+      const int64_t wanted = HintTargetNs(hint_fps);
       if (wanted != target_ns) {
-        target_ns = wanted;
-        api.update_target(session, target_ns);
+        if (api.update_target(session, wanted) == 0) {
+          target_ns = wanted;
+        } else {
+          api.close_session(session);
+          session = nullptr;
+          continue;
+        }
       }
       // The frame's critical path is the busiest of the session's threads.
       int64_t work = 0;
@@ -243,7 +355,11 @@ void PowerLoop() {
         thread_times[i] = time;
       }
       if (work > 0) {
-        api.report_actual(session, work);
+        if (api.report_actual(session, work) != 0) {
+          api.close_session(session);
+          session = nullptr;
+          continue;
+        }
         reported_sum_ms += double(work) / 1e6;
         ++reported;
       }
