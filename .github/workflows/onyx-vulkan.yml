@@ -1,4 +1,4 @@
-name: Onyx Vulkan V1.1 - Adreno 825
+name: Onyx Vulkan V1.2 - A825 UBWC
 
 on:
   push:
@@ -21,8 +21,8 @@ jobs:
       MESA_PIN: b55be0132be5b909ace010d2ef3798eaf95512ee
       NDK_VERSION: r28c
       SDK_VERSION: '36'
-      VARIANT_NAME: Onyx-Vulkan-V1.1-A825
-      PACKAGE_VERSION: '2'
+      VARIANT_NAME: Onyx-Vulkan-V1.2-A825
+      PACKAGE_VERSION: '3'
     steps:
       - name: Checkout pinned Mesa and its build tooling
         uses: actions/checkout@v4
@@ -67,6 +67,26 @@ jobs:
           git -C mesa diff -- src/freedreno/vulkan/tu_util.cc > "$RUNNER_TEMP/onyx-v1.1.patch"
           test -s "$RUNNER_TEMP/onyx-v1.1.patch"
           cat "$RUNNER_TEMP/onyx-v1.1.patch"
+      - name: Port Qualcomm gralloc UBWC detection compatibility fix
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("mesa/src/util/u_gralloc/u_gralloc_fallback.c")
+          s = p.read_text()
+          old = ("   uint32_t gmsm = ('g' << 24) | ('m' << 16) | ('s' << 8) | 'm';\n"
+                 "   if (hnd->handle->numInts >= 2 && hnd->handle->data[hnd->handle->numFds] == gmsm) {")
+          new = ("   /* Newer Qualcomm gralloc may omit the legacy gmsm magic.\n"
+                 "    * Port of whitebelyash/mesa-tu8 23ec0a5070a, documented\n"
+                 "    * by UnleashedRecomp-Android patch 0010. */\n"
+                 "   if (hnd->handle->numFds >= 1 && hnd->handle->numInts >= 2) {")
+          assert s.count(old) == 1, "Unexpected gralloc source; stop rather than guess"
+          p.write_text(s.replace(old, new))
+          PY
+          git -C mesa diff --check
+          git -C mesa diff -- src/util/u_gralloc/u_gralloc_fallback.c > "$RUNNER_TEMP/onyx-v1.2-ubwc.patch"
+          test -s "$RUNNER_TEMP/onyx-v1.2-ubwc.patch"
+          cat "$RUNNER_TEMP/onyx-v1.2-ubwc.patch"
       - name: Build Android ARM64 KGSL driver
         working-directory: mesa
         env:
@@ -95,11 +115,11 @@ jobs:
               lib = z.read(meta["libraryName"])
           assert meta["libraryName"] == "libvulkan_freedreno.so"
           assert lib[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<H",lib,18)[0] == 183
-          meta.update(name="Onyx Vulkan V1.1 - Auto Render (experimental)",
+          meta.update(name="Onyx Vulkan V1.2 - UBWC (experimental)",
                       libraryName="libvulkan_onyx.so",
                       minApi=36, author="Onyx build; Mesa / GameNative contributors",
-                      description="Android ARM64 KGSL; Adreno 825; ignores exact legacy TU_DEBUG=sysmem; automatic render path; device test required")
-          dst = pathlib.Path("dist/Onyx-Vulkan-V1.1.zip")
+                      description="Android ARM64 KGSL; A825; V1.1 auto render plus Qualcomm gralloc UBWC detection compatibility patch; device test required")
+          dst = pathlib.Path("dist/Onyx-Vulkan-V1.2.zip")
           with zipfile.ZipFile(dst,"w",zipfile.ZIP_DEFLATED,compresslevel=9) as z:
               z.writestr("meta.json",json.dumps(meta,indent=2))
               z.writestr(meta["libraryName"],lib)
@@ -117,19 +137,20 @@ jobs:
               "zip_sha256":hashlib.sha256(dst.read_bytes()).hexdigest(),
               "device_tested":False,
               "driver_source_modified":True,
-              "patch":"ignore exact legacy TU_DEBUG=sysmem; no other rendering flag changes"
+              "patch":"V1.1 auto rendering plus Qualcomm gralloc fallback UBWC detection",
+              "ubwc_reference":"https://github.com/SansNope/UnleashedRecomp-Android/blob/main/turnip-driver-ci/patches-unleashed/0010-gralloc-qcom-ubwc-detect.patch"
           },indent=2)+"\n")
           pathlib.Path("dist/libvulkan_freedreno.so").write_bytes(lib)
           PY
           readelf -h dist/libvulkan_freedreno.so
           readelf -d dist/libvulkan_freedreno.so
           rm dist/libvulkan_freedreno.so
-          cp "$RUNNER_TEMP/onyx-v1.1.patch" dist/
+          cp "$RUNNER_TEMP/onyx-v1.1.patch" "$RUNNER_TEMP/onyx-v1.2-ubwc.patch" dist/
           # Keep the upstream copyright and licensing notices with the artifact.
           cp mesa/docs/license.rst dist/Mesa-license.rst
       - uses: actions/upload-artifact@v4
         with:
-          name: Onyx-Vulkan-V1.1-A825
+          name: Onyx-Vulkan-V1.2-A825
           path: dist/
           if-no-files-found: error
           retention-days: 14
