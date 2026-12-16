@@ -106,6 +106,12 @@ public class LibertyActivity extends SDLActivity {
         }
     }
 
+    @Override
+    protected void onDestroy() {
+        OnyxSystemCapture.stop();
+        super.onDestroy();
+    }
+
     /**
      * Picks the Vulkan driver before SDL loads libmain.so; see DriverBridge.
      * When no driver can run the game, the error thrown here is shown by
@@ -270,7 +276,7 @@ public class LibertyActivity extends SDLActivity {
         // Turnip's GMEM (tiled) mode loses ~15% on this renderer's many small
         // passes and resolves; direct system-memory rendering is faster on the
         // Adreno 650. env.txt may override it.
-        setenv("TU_DEBUG", "sysmem");
+        setenv("TU_DEBUG", "onyx".equals(Build.DEVICE) ? "" : "sysmem");
         applyEnvironmentFile(new File(dataRoot, "env.txt"));
         // Dedicated capture is independent of the verbose debug log.
         boolean capture = getIntent() != null
