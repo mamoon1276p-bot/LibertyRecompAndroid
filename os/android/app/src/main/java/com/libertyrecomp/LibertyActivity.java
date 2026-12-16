@@ -276,7 +276,7 @@ public class LibertyActivity extends SDLActivity {
         setenv("LIBERTY_ONYX_CAPTURE", capture ? "1" : "0");
         if (capture) {
             for (String name : new String[]{"onyx-present.csv", "onyx-capture-launch.txt",
-                    "onyx-capture-args.txt"}) {
+                    "onyx-capture-args.txt", "onyx-power.csv"}) {
                 File previous = new File(dataRoot, name);
                 if (previous.exists() && !previous.delete())
                     Log.w(TAG, "Could not remove previous capture file: " + name);
