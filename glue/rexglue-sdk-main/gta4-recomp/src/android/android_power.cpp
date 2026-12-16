@@ -223,7 +223,7 @@ void PowerLoop() {
                       manager ? "available" : "unavailable", thermal ? "available" : "unavailable");
 
   using Clock = std::chrono::steady_clock;
-  uint32_t hint_fps = CurrentHintFps();
+  uint32_t hint_fps = 30;  // wait until the first tick before reading runtime CVars
   auto period = std::chrono::microseconds(1000000 / hint_fps);
   FILE* power_capture = OpenPowerCapture();
   constexpr auto kRankInterval = std::chrono::seconds(2);
