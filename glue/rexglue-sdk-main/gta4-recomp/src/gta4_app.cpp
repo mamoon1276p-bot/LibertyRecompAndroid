@@ -49,6 +49,8 @@
 #include <android/log.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/system_properties.h>
+#include <cstdio>
 #include <unistd.h>
 #include <cctype>
 #include <dirent.h>
@@ -809,7 +811,8 @@ void GTA4App::OnPreSetup(rex::RuntimeConfig& config) {
 #if REX_PLATFORM_ANDROID
 // Off by default: on the Adreno 650 handheld it made the pinned threads faster
 // but not the frame rate (the GPU and the recorder bound it).
-REXCVAR_DEFINE_BOOL(android_pin_hot_threads, false, "GTA IV/Performance",
+REXCVAR_DECLARE(uint32_t, gta4_thread_pinning);
+REXCVAR_DEFINE_BOOL(android_pin_hot_threads, true, "GTA IV/Performance",
                     "Keep the busiest threads (renderer stages, game logic) on the big CPU cores");
 
 REXCVAR_DEFINE_BOOL(android_gpu_turbo, false, "GTA IV/Performance",
@@ -894,78 +897,159 @@ void StartThermalLog() {
 // limited to the big cores; the rest keep every core.
 void StartHotThreadPinning() {
   std::thread([] {
-    std::vector<uint64_t> max_frequency;
-    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+    const long cpu_count = sysconf(_SC_NPROCESSORS_CONF);
+    if (cpu_count < 4 || cpu_count > 64 || cpu_count > CPU_SETSIZE) return;
+    std::vector<uint64_t> frequencies;
+    for (int cpu = 0; cpu < cpu_count; ++cpu) {
       std::ifstream file("/sys/devices/system/cpu/cpu" + std::to_string(cpu) +
                          "/cpufreq/cpuinfo_max_freq");
       uint64_t frequency = 0;
-      if (!(file >> frequency)) break;
-      max_frequency.push_back(frequency);
+      file >> frequency;
+      frequencies.push_back(frequency);
     }
-    if (max_frequency.empty()) return;
-    const uint64_t slowest = *std::min_element(max_frequency.begin(), max_frequency.end());
-    cpu_set_t big{}, all{};
-    size_t big_count = 0;
-    for (size_t cpu = 0; cpu < max_frequency.size(); ++cpu) {
-      CPU_SET(cpu, &all);
-      if (max_frequency[cpu] > slowest) {
-        CPU_SET(cpu, &big);
-        ++big_count;
-      }
+    // Onyx: CPU 7 (3.206 GHz), 2–4 (3.014 GHz), 5–6 (2.803 GHz),
+    // 0–1 (2.016 GHz). Use the measured topology only on this device
+    // if Android hides the read-only frequency nodes.
+    char device[PROP_VALUE_MAX]{};
+    __system_property_get("ro.product.device", device);
+    if (std::find(frequencies.begin(), frequencies.end(), 0) != frequencies.end()) {
+      if (std::string(device) != "onyx" || cpu_count != 8) return;
+      frequencies = {2016000,2016000,3014400,3014400,3014400,2803200,2803200,3206400};
     }
-    if (!big_count) return;  // No big.LITTLE.
-
-    // CPU ticks (100 Hz) per second a thread needs to be pinned, or to stay.
-    constexpr uint64_t kPinTicks = 30, kKeepTicks = 20;
-    std::unordered_map<pid_t, uint64_t> last_ticks;
-    std::unordered_set<pid_t> pinned;
-    const auto set_affinity = [](pid_t tid, const cpu_set_t& set) {
-      sched_setaffinity(tid, sizeof(set), &set);
+    const uint64_t fastest = *std::max_element(frequencies.begin(), frequencies.end());
+    cpu_set_t fast;
+    CPU_ZERO(&fast);
+    for (int cpu = 0; cpu < cpu_count; ++cpu)
+      if (frequencies[cpu] * 100 >= fastest * 87) CPU_SET(cpu, &fast);
+    if (CPU_COUNT(&fast) < 2 || CPU_COUNT(&fast) == cpu_count) return;
+    const long hz = sysconf(_SC_CLK_TCK);
+    if (hz <= 0) return;
+    struct Sample {
+      uint64_t ticks = 0, start = 0;
+      int cpu = -1;
+      bool audio = false;
+      std::string name;
     };
+    struct Saved { cpu_set_t mask; uint64_t start; };
+    std::unordered_map<pid_t, Sample> previous;
+    std::unordered_map<pid_t, Saved> saved;
+    FILE* capture = nullptr;
+    const char* capture_flag = std::getenv("LIBERTY_ONYX_CAPTURE");
+    const char* root = std::getenv("XDG_DATA_HOME");
+    if (capture_flag && std::string(capture_flag) == "1" && root && *root) {
+      capture = std::fopen((std::string(root) + "/onyx-threads.csv").c_str(), "w");
+      if (capture) std::fputs("clock_ns,tid,name,cpu_fraction,last_cpu,original_mask,active_mask,restricted,set_result\n", capture);
+    }
+    const auto mask_bits = [cpu_count](const cpu_set_t& mask) {
+      uint64_t bits = 0;
+      for (int cpu = 0; cpu < cpu_count; ++cpu) if (CPU_ISSET(cpu, &mask)) bits |= uint64_t(1) << cpu;
+      return static_cast<unsigned long long>(bits);
+    };
+    using Clock = std::chrono::steady_clock;
+    auto last = Clock::now();
     for (;;) {
-      std::this_thread::sleep_for(std::chrono::seconds(1));
-      if (!REXCVAR_GET(android_pin_hot_threads)) {
-        for (pid_t tid : pinned) set_affinity(tid, all);
-        pinned.clear();
-        last_ticks.clear();
-        continue;
-      }
-      std::vector<std::pair<uint64_t, pid_t>> busy;
-      std::unordered_map<pid_t, uint64_t> ticks;
+      std::this_thread::sleep_for(std::chrono::seconds(2));
+      const auto now = Clock::now();
+      const double seconds = std::chrono::duration<double>(now - last).count();
+      last = now;
+      // The older exclusive pinning mode must never fight this controller.
+      const bool enabled = REXCVAR_GET(android_pin_hot_threads) &&
+                           REXCVAR_GET(gta4_thread_pinning) == 0;
+      std::unordered_map<pid_t, Sample> current;
+      std::vector<std::pair<double, pid_t>> busy;
       if (DIR* tasks = opendir("/proc/self/task")) {
         while (const dirent* entry = readdir(tasks)) {
           if (!std::isdigit(static_cast<unsigned char>(entry->d_name[0]))) continue;
           const pid_t tid = pid_t(std::atoi(entry->d_name));
-          std::ifstream stat_file(std::string("/proc/self/task/") + entry->d_name + "/stat");
-          std::string stat((std::istreambuf_iterator<char>(stat_file)), {});
-          const size_t name_end = stat.rfind(')');
-          if (name_end == std::string::npos) continue;
-          // Fields after the name start at 3 (state); utime is 14, stime 15.
-          std::istringstream fields(stat.substr(name_end + 2));
+          std::ifstream file(std::string("/proc/self/task/") + entry->d_name + "/stat");
+          std::string stat((std::istreambuf_iterator<char>(file)), {});
+          const size_t begin = stat.find('('), end = stat.rfind(')');
+          if (begin == std::string::npos || end == std::string::npos || end <= begin) continue;
+          Sample sample;
+          sample.name = stat.substr(begin + 1, end - begin - 1);
+          std::replace(sample.name.begin(), sample.name.end(), ',', '_');
+          std::replace(sample.name.begin(), sample.name.end(), '"', '_');
+          std::istringstream fields(stat.substr(end + 2));
           std::string field;
           uint64_t utime = 0, stime = 0;
-          for (int index = 3; index <= 15 && fields >> field; ++index) {
+          long nice = 0, policy = 0;
+          int index = 3;
+          for (; index <= 41 && fields >> field; ++index) {
             if (index == 14) utime = std::strtoull(field.c_str(), nullptr, 10);
             if (index == 15) stime = std::strtoull(field.c_str(), nullptr, 10);
+            if (index == 19) nice = std::strtol(field.c_str(), nullptr, 10);
+            if (index == 22) sample.start = std::strtoull(field.c_str(), nullptr, 10);
+            if (index == 39) sample.cpu = std::atoi(field.c_str());
+            if (index == 41) policy = std::strtol(field.c_str(), nullptr, 10);
           }
-          ticks[tid] = utime + stime;
-          const auto last = last_ticks.find(tid);
-          if (last != last_ticks.end()) busy.emplace_back(utime + stime - last->second, tid);
+          if (index <= 41 || !sample.start) continue;
+          sample.ticks = utime + stime;
+          std::string lower = sample.name;
+          for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+          sample.audio = nice <= -10 || policy == 1 || policy == 2 ||
+                         lower.find("audio") != std::string::npos ||
+                         lower.find("sound") != std::string::npos ||
+                         lower.find("xma") != std::string::npos;
+          const auto old = previous.find(tid);
+          if (old != previous.end() && old->second.start == sample.start &&
+              sample.ticks >= old->second.ticks && seconds > 0.0) {
+            busy.emplace_back((sample.ticks - old->second.ticks) / (hz * seconds), tid);
+          }
+          current.emplace(tid, std::move(sample));
         }
         closedir(tasks);
+      } else {
+        continue;
       }
-      last_ticks = std::move(ticks);
+      previous = current;
       std::sort(busy.begin(), busy.end(), std::greater<>());
       std::unordered_set<pid_t> hot;
-      for (const auto& [delta, tid] : busy) {
-        if (hot.size() == big_count) break;
-        if (delta >= kPinTicks || (delta >= kKeepTicks && pinned.contains(tid))) hot.insert(tid);
+      if (enabled && REXCVAR_GET(gta4_frame_limit) != 30) {
+        for (const auto& [fraction, tid] : busy) {
+          if (hot.size() >= 2) break;
+          if (!current.at(tid).audio &&
+              (fraction >= 0.55 || (fraction >= 0.35 && saved.contains(tid)))) hot.insert(tid);
+        }
       }
-      for (pid_t tid : pinned)
-        if (!hot.contains(tid) && last_ticks.contains(tid)) set_affinity(tid, all);
-      for (pid_t tid : hot)
-        if (!pinned.contains(tid)) set_affinity(tid, big);
-      pinned = std::move(hot);
+      // Restore only threads we actually changed and whose identity still matches.
+      for (auto it = saved.begin(); it != saved.end();) {
+        const auto cur = current.find(it->first);
+        if (cur == current.end() || cur->second.start != it->second.start) {
+          it = saved.erase(it);
+        } else if (!hot.contains(it->first)) {
+          if (sched_setaffinity(it->first, sizeof(cpu_set_t), &it->second.mask) == 0)
+            it = saved.erase(it);
+          else ++it;
+        } else ++it;
+      }
+      for (size_t i = 0; i < busy.size(); ++i) {
+        const auto [fraction, tid] = busy[i];
+        if (i >= 8 && !hot.contains(tid)) continue;
+        cpu_set_t mask;
+        CPU_ZERO(&mask);
+        if (sched_getaffinity(tid, sizeof(mask), &mask) != 0) continue;
+        cpu_set_t original = saved.contains(tid) ? saved.at(tid).mask : mask;
+        int status = 0;
+        if (hot.contains(tid) && !saved.contains(tid)) {
+          cpu_set_t wanted;
+          CPU_ZERO(&wanted);
+          for (int cpu = 0; cpu < cpu_count; ++cpu)
+            if (CPU_ISSET(cpu, &fast) && CPU_ISSET(cpu, &original)) CPU_SET(cpu, &wanted);
+          if (CPU_COUNT(&wanted) >= 2 && !CPU_EQUAL(&wanted, &original)) {
+            status = sched_setaffinity(tid, sizeof(wanted), &wanted);
+            if (status == 0) saved.emplace(tid, Saved{original, current.at(tid).start});
+            sched_getaffinity(tid, sizeof(mask), &mask);
+          }
+        }
+        if (capture) {
+          const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+          std::fprintf(capture, "%lld,%d,%s,%.4f,%d,%llx,%llx,%d,%d\n",
+                       static_cast<long long>(ns), int(tid), current.at(tid).name.c_str(),
+                       fraction, current.at(tid).cpu, mask_bits(original), mask_bits(mask),
+                       saved.contains(tid) ? 1 : 0, status);
+        }
+      }
+      if (capture) std::fflush(capture);
     }
   }).detach();
 }
