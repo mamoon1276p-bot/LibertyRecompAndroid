@@ -1,15 +1,15 @@
-name: Onyx Engine 1 - adaptive CPU hints
+name: Onyx Engine 2 - affinity and renderer diagnostics
 
 on:
   push:
-    branches: [onyx-engine-v1]
+    branches: [onyx-engine-v2]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: onyx-engine1-${{ github.ref }}
+  group: onyx-engine2-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -64,7 +64,7 @@ jobs:
       - name: Upload debug-signed test APK
         uses: actions/upload-artifact@v4
         with:
-          name: Liberty-Onyx-Engine1-APK
+          name: Liberty-Onyx-Engine2-APK
           path: os/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
