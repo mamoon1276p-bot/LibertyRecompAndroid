@@ -276,7 +276,9 @@ public class LibertyActivity extends SDLActivity {
         setenv("LIBERTY_ONYX_CAPTURE", capture ? "1" : "0");
         if (capture) {
             for (String name : new String[]{"onyx-present.csv", "onyx-capture-launch.txt",
-                    "onyx-capture-args.txt", "onyx-power.csv"}) {
+                    "onyx-capture-args.txt", "onyx-power.csv", "onyx-threads.csv",
+                    "onyx-profile-arm.txt", "LibertyRecomp/Diagnostics/native-performance-latest.csv",
+                    "LibertyRecomp/Diagnostics/native-performance-latest.csv.partial"}) {
                 File previous = new File(dataRoot, name);
                 if (previous.exists() && !previous.delete())
                     Log.w(TAG, "Could not remove previous capture file: " + name);
@@ -306,15 +308,6 @@ public class LibertyActivity extends SDLActivity {
         // "Play (Debug Log)" from the launcher: the runtime logs at info level
         // and the whole process log is recorded into files/debug_logs/.
         applyPerformanceTestArguments(arguments);
-        if (capture) {
-            // Effective launch arguments, including the test settings.
-            try (OutputStream out = new FileOutputStream(
-                    new File(dataRoot, "onyx-capture-args.txt"))) {
-                out.write((String.join("\n", arguments) + "\n").getBytes(StandardCharsets.UTF_8));
-            } catch (IOException e) {
-                Log.w(TAG, "writing capture arguments failed", e);
-            }
-        }
         mDebugLog = getIntent() != null && getIntent().getBooleanExtra(EXTRA_DEBUG_LOG, false);
         if (mDebugLog) {
             arguments.removeIf(a -> a.startsWith("--diagnostics") || a.startsWith("--log_level"));
@@ -322,9 +315,32 @@ public class LibertyActivity extends SDLActivity {
             arguments.add("--log_level=info");
             mDebugLogFile = DebugLog.start(dataRoot);
         }
-        if (!diagnosticsSet) {
+        if (capture) {
+            // Dedicated capture: opt into sparse CPU/GPU profiling only for this run.
+            arguments.removeIf(a -> a.startsWith("--diagnostics") ||
+                    a.startsWith("--gta4_profile_native_autostart=") ||
+                    a.startsWith("--gta4_profile_native_detailed_cpu=") ||
+                    a.startsWith("--gta4_profile_native_detailed_gpu=") ||
+                    a.startsWith("--gta4_profile_native_samples=") ||
+                    a.startsWith("--gta4_profile_native_interval="));
+            arguments.add("--diagnostics=true");
+            arguments.add("--diagnostics_categories=logging,native-profiler");
+            arguments.add("--gta4_profile_native_autostart=false");
+            arguments.add("--gta4_profile_native_detailed_cpu=true");
+            arguments.add("--gta4_profile_native_detailed_gpu=false");
+            arguments.add("--gta4_profile_native_samples=100");
+            arguments.add("--gta4_profile_native_interval=8");
+        } else if (!diagnosticsSet) {
             arguments.add("--diagnostics=true");
             arguments.add("--diagnostics_categories=logging");
+        }
+        if (capture) {
+            try (OutputStream out = new FileOutputStream(
+                    new File(dataRoot, "onyx-capture-args.txt"))) {
+                out.write((String.join("\n", arguments) + "\n").getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                Log.w(TAG, "writing capture arguments failed", e);
+            }
         }
         addInstallSources(new File(dataRoot, "install"), arguments);
         for (int i = arguments.size() - 1; i >= 0; --i) {
