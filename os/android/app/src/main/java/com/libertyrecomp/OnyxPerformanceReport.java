@@ -48,6 +48,8 @@ final class OnyxPerformanceReport {
         File args = new File(root, "onyx-capture-args.txt");
         byte[] launchData = launch.isFile() ? read(launch, MAX_METADATA_BYTES) : null;
         byte[] argsData = args.isFile() ? read(args, MAX_METADATA_BYTES) : null;
+        File power = new File(root, "onyx-power.csv");
+        byte[] powerData = power.isFile() ? read(power, MAX_METADATA_BYTES) : null;
         OutputStream output = context.getContentResolver().openOutputStream(destination, "wt");
         if (output == null) throw new IOException("Cannot open export destination.");
         try (ZipOutputStream zip = new ZipOutputStream(output)) {
@@ -55,6 +57,7 @@ final class OnyxPerformanceReport {
             entry(zip, "summary.txt", summary.getBytes(StandardCharsets.UTF_8));
             if (launchData != null) entry(zip, "launch.txt", launchData);
             if (argsData != null) entry(zip, "args.txt", argsData);
+            if (powerData != null) entry(zip, "power.csv", powerData);
         }
     }
 }
