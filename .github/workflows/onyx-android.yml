@@ -1,20 +1,46 @@
-name: Onyx Engine 2 - affinity and renderer diagnostics
+name: Onyx Engine 3 Ultimate
 
 on:
   push:
-    branches: [onyx-engine-v2]
+    branches: [onyx-engine-v3-ultimate]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: onyx-engine2-${{ github.ref }}
+  group: onyx-engine3-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Engine option regression
+        run: |
+          mkdir -p out/onyx-tests
+          javac -d out/onyx-tests os/android/app/src/main/java/com/libertyrecomp/OnyxEngineOptions.java os/android/tests/OnyxEngineOptionsTest.java
+          java -cp out/onyx-tests com.libertyrecomp.OnyxEngineOptionsTest
+      - name: Pipeline queue regression
+        run: |
+          mkdir -p out/onyx-tests
+          g++ -std=c++20 -O2 -pthread -Iglue/rexglue-sdk-main/src/graphics/gta4_native os/android/tests/onyx_pipeline_compiler_test.cpp -o out/onyx-tests/onyx-pipeline-test
+          timeout 30s out/onyx-tests/onyx-pipeline-test
   android:
+    needs: regression
     runs-on: windows-2022
+    env:
+      SCCACHE_DIR: ${{ runner.temp }}/onyx-compiler-cache
+      SCCACHE_CACHE_SIZE: 1G
+      SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
     timeout-minutes: 180
     steps:
       - name: Enable long checkout paths
@@ -48,6 +74,17 @@ jobs:
           java -cp out/onyx-tests com.libertyrecomp.OnyxTimingSummaryTest
       - name: Prepare pinned dependencies
         run: python tools/setup_repo.py
+      - name: Set up optional compiler cache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        continue-on-error: true
+      - name: Restore compiler object cache
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/onyx-compiler-cache
+          key: onyx-ndk29-a720-o3-${{ github.sha }}
+          restore-keys: |
+            onyx-ndk29-a720-o3-
       - name: Build Android native libraries and APK
         shell: bash
         run: |
@@ -57,14 +94,14 @@ jobs:
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           export ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
           bash os/android/scripts/build_driver_proxy.sh
-          ONYX_ALLOW_MISSING_REGISTRY_CHECK=1 STRIP=1 bash os/android/scripts/build_native.sh 2
+          ONYX_CPU_TUNE=cortex-a720 ONYX_RENDERER_O3=ON ONYX_ENABLE_COMPILER_CACHE=1 ONYX_ALLOW_MISSING_REGISTRY_CHECK=1 STRIP=1 bash os/android/scripts/build_native.sh 2
           rm -f os/android/app/build/outputs/apk/debug/app-debug.apk
           bash os/android/scripts/build_apk.sh
           test -s os/android/app/build/outputs/apk/debug/app-debug.apk
       - name: Upload debug-signed test APK
         uses: actions/upload-artifact@v4
         with:
-          name: Liberty-Onyx-Engine2-APK
+          name: Liberty-Onyx-Engine3-Ultimate-APK
           path: os/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
