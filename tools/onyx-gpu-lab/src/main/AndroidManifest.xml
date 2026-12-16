@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application android:label="Onyx GPU Lab" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+    <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
+      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+    </activity>
+    <activity android:name=".MainActivity$Stock" android:process=":stock" android:exported="false" android:screenOrientation="portrait"/>
+    <activity android:name=".MainActivity$Auto" android:process=":auto" android:exported="false" android:screenOrientation="portrait"/>
+    <activity android:name=".MainActivity$NoUbwc" android:process=":noubwc" android:exported="false" android:screenOrientation="portrait"/>
+    <activity android:name=".MainActivity$Gmem" android:process=":gmem" android:exported="false" android:screenOrientation="portrait"/>
+  </application>
+</manifest>
