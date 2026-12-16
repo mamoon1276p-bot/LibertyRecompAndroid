@@ -1,15 +1,15 @@
-name: Onyx Android diagnostic APK
+name: Onyx Engine 1 - adaptive CPU hints
 
 on:
   push:
-    branches: [onyx-performance]
+    branches: [onyx-engine-v1]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: onyx-android-${{ github.ref }}
+  group: onyx-engine1-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -64,7 +64,7 @@ jobs:
       - name: Upload debug-signed test APK
         uses: actions/upload-artifact@v4
         with:
-          name: Liberty-Onyx-Probe1-APK
+          name: Liberty-Onyx-Engine1-APK
           path: os/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
