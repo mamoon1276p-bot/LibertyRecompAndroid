@@ -105,7 +105,7 @@ jobs:
             --min-sdk-version 29 --target-sdk-version 35 --version-code 1 --version-name 0.1 \
             -o "$tmp/base.apk"
           find "$lab/src/main/java" -name '*.java' > "$tmp/sources.txt"
-          javac -source 8 -target 8 -encoding UTF-8 -bootclasspath "$platform" -d "$tmp/classes" @"$tmp/sources.txt"
+          javac -source 8 -target 8 -encoding UTF-8 -classpath "$platform" -d "$tmp/classes" @"$tmp/sources.txt"
           jar cf "$tmp/classes.jar" -C "$tmp/classes" .
           "$sdk/d8" --lib "$platform" --min-api 29 --output "$tmp/dex" "$tmp/classes.jar"
           python - "$tmp" "$lab" <<'PY'
