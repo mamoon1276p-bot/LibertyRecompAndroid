@@ -107,7 +107,7 @@ public class LibertyActivity extends SDLActivity {
     }
 
     @Override
-    protected void onDestroy() {
+    public void onDestroy() {
         OnyxSystemCapture.stop();
         super.onDestroy();
     }
