@@ -92,6 +92,8 @@ public class LibertyActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
         // A controller-driven game sends no touch events for minutes at a time.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (getIntent() != null && getIntent().getBooleanExtra("onyx_capture", false))
+            OnyxSystemCapture.start(this, mDataRoot);
         // Steady clocks the device can hold, instead of peaks followed by
         // throttling (only where the device supports it).
         Intent intent = getIntent();
@@ -277,8 +279,13 @@ public class LibertyActivity extends SDLActivity {
         if (capture) {
             for (String name : new String[]{"onyx-present.csv", "onyx-capture-launch.txt",
                     "onyx-capture-args.txt", "onyx-power.csv", "onyx-threads.csv",
-                    "onyx-profile-arm.txt", "LibertyRecomp/Diagnostics/native-performance-latest.csv",
-                    "LibertyRecomp/Diagnostics/native-performance-latest.csv.partial"}) {
+                    "onyx-profile-arm.txt", "onyx-system.csv", "onyx-streaming.csv",
+                    "LibertyRecomp/Diagnostics/native-performance-latest.csv",
+                    "LibertyRecomp/Diagnostics/native-performance-latest.csv.partial",
+                    "LibertyRecomp/Diagnostics/native-performance-cpu.csv",
+                    "LibertyRecomp/Diagnostics/native-performance-cpu-shaders.csv",
+                    "LibertyRecomp/Diagnostics/native-performance-frames.csv",
+                    "LibertyRecomp/Diagnostics/native-performance-meta.json"}) {
                 File previous = new File(dataRoot, name);
                 if (previous.exists() && !previous.delete())
                     Log.w(TAG, "Could not remove previous capture file: " + name);
@@ -308,6 +315,10 @@ public class LibertyActivity extends SDLActivity {
         // "Play (Debug Log)" from the launcher: the runtime logs at info level
         // and the whole process log is recorded into files/debug_logs/.
         applyPerformanceTestArguments(arguments);
+        final int ultimate = getIntent() == null ? OnyxEngineOptions.DEFAULT :
+                getIntent().getIntExtra(OnyxEngineOptions.KEY, OnyxEngineOptions.DEFAULT);
+        final boolean safe = arguments.contains("--gta4_safe_mode=true");
+        OnyxEngineOptions.apply(arguments, ultimate, safe);
         mDebugLog = getIntent() != null && getIntent().getBooleanExtra(EXTRA_DEBUG_LOG, false);
         if (mDebugLog) {
             arguments.removeIf(a -> a.startsWith("--diagnostics") || a.startsWith("--log_level"));
@@ -326,10 +337,11 @@ public class LibertyActivity extends SDLActivity {
             arguments.add("--diagnostics=true");
             arguments.add("--diagnostics_categories=logging,native-profiler");
             arguments.add("--gta4_profile_native_autostart=false");
-            arguments.add("--gta4_profile_native_detailed_cpu=true");
+            arguments.add("--gta4_profile_native_detailed_cpu=" +
+                    OnyxEngineOptions.enabled(ultimate, OnyxEngineOptions.DETAIL));
             arguments.add("--gta4_profile_native_detailed_gpu=false");
-            arguments.add("--gta4_profile_native_samples=100");
-            arguments.add("--gta4_profile_native_interval=8");
+            arguments.add("--gta4_profile_native_samples=80");
+            arguments.add("--gta4_profile_native_interval=12");
         } else if (!diagnosticsSet) {
             arguments.add("--diagnostics=true");
             arguments.add("--diagnostics_categories=logging");
