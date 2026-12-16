@@ -38,6 +38,7 @@
 #include <android/log.h>
 
 #include <rex/cvar.h>
+#include "../gta4_streaming_hooks.h"
 
 REXCVAR_DEFINE_BOOL(android_perf_hint, true, "GTA IV/Performance",
                     "Report each frame's work to Android's performance hint API so the CPU "
@@ -204,7 +205,8 @@ FILE* OpenPowerCapture() {
   if (file) {
     std::fputs("clock_ns,interval_ns,frame_cap,hint_fps,hint_target_ns,hint_active,"
                "sampled_threads,cpu_total_ns,cpu_busiest_ns,rss_kb,gpu_clock_raw,"
-               "gpu_temp_c,thermal_headroom\n", file);
+               "gpu_temp_c,thermal_headroom,hint_api,hint_manager,hint_create_attempts,"
+               "hint_create_failures,hint_update_failures,hint_report_failures\n", file);
     std::fflush(file);
   }
   return file;
@@ -226,6 +228,21 @@ void PowerLoop() {
   uint32_t hint_fps = 30;  // wait until the first tick before reading runtime CVars
   auto period = std::chrono::microseconds(1000000 / hint_fps);
   FILE* power_capture = OpenPowerCapture();
+  FILE* stream_capture = nullptr;
+  if (power_capture) {
+    const char* root = std::getenv("XDG_DATA_HOME");
+    if (root && *root) {
+      stream_capture = std::fopen((std::string(root) + "/onyx-streaming.csv").c_str(), "w");
+      if (stream_capture) {
+        std::fputs("clock_ns,epoch,pending,world_ready_latency_ns,reloads,state_changes,world_requests\n",
+                   stream_capture);
+        std::fflush(stream_capture);
+      }
+    }
+  }
+  uint32_t hint_create_attempts = 0, hint_create_failures = 0;
+  uint32_t hint_update_failures = 0, hint_report_failures = 0;
+  auto next_session_retry = Clock::now();
   constexpr auto kRankInterval = std::chrono::seconds(2);
   APerformanceHintSession* session = nullptr;
   std::vector<pid_t> threads;
@@ -247,9 +264,13 @@ void PowerLoop() {
     std::this_thread::sleep_until(next_tick);
     const auto now = Clock::now();
     const uint32_t wanted_fps = CurrentHintFps();
-    if (wanted_fps != hint_fps) {
+    const bool hints_enabled = manager && REXCVAR_GET(android_perf_hint);
+    // An unavailable HAL cannot benefit from 60 wakeups per second.
+    const auto wanted_period = std::chrono::microseconds(
+        hints_enabled ? 1000000 / wanted_fps : 200000);
+    if (wanted_fps != hint_fps || period != wanted_period) {
       hint_fps = wanted_fps;
-      period = std::chrono::microseconds(1000000 / hint_fps);
+      period = wanted_period;
       next_tick = now + period;
       std::fill(thread_times.begin(), thread_times.end(), -1);
     } else {
@@ -260,7 +281,7 @@ void PowerLoop() {
       }
     }
 
-    const bool enabled = manager && REXCVAR_GET(android_perf_hint);
+    const bool enabled = hints_enabled;
     if (!enabled && session) {
       api.close_session(session);
       session = nullptr;
@@ -273,7 +294,8 @@ void PowerLoop() {
       const int64_t interval_ns =
           std::chrono::duration_cast<std::chrono::nanoseconds>(now - previous_rank).count();
       previous_rank = now;
-      if (enabled && (busiest != threads || (!session && !busiest.empty()))) {
+      if (enabled && ((session && busiest != threads) ||
+                     (!session && !busiest.empty() && now >= next_session_retry))) {
         if (session) api.close_session(session);
         session = nullptr;
         threads = busiest;
@@ -281,7 +303,12 @@ void PowerLoop() {
         if (!threads.empty()) {
           std::vector<int32_t> ids(threads.begin(), threads.end());
           target_ns = HintTargetNs(hint_fps);
+          ++hint_create_attempts;
           session = api.create_session(manager, ids.data(), ids.size(), target_ns);
+          if (!session) {
+            ++hint_create_failures;
+            next_session_retry = now + std::chrono::seconds(10);
+          }
         }
       }
       // Android thermal headroom should not be queried more than once per 10 s.
@@ -295,15 +322,28 @@ void PowerLoop() {
             std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
         int64_t gpu_clock = ReadLong("/sys/class/kgsl/kgsl-3d0/gpuclk");
         if (gpu_clock < 0) gpu_clock = ReadLong("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq");
-        std::fprintf(power_capture, "%lld,%lld,%u,%u,%lld,%d,%zu,%lld,%lld,%lld,%lld,%.2f,%.3f\n",
+        std::fprintf(power_capture, "%lld,%lld,%u,%u,%lld,%d,%zu,%lld,%lld,%lld,%lld,%.2f,%.3f,%d,%d,%u,%u,%u,%u\n",
                      static_cast<long long>(clock_ns), static_cast<long long>(interval_ns),
                      REXCVAR_GET(gta4_frame_limit), hint_fps,
                      static_cast<long long>(HintTargetNs(hint_fps)), session ? 1 : 0,
                      sample.measured_threads, static_cast<long long>(sample.total_cpu_ns),
                      static_cast<long long>(sample.max_thread_cpu_ns),
                      static_cast<long long>(ReadRssKb()), static_cast<long long>(gpu_clock),
-                     gpu_temperature, headroom);
+                     gpu_temperature, headroom, hints ? 1 : 0, manager ? 1 : 0,
+                     hint_create_attempts, hint_create_failures, hint_update_failures,
+                     hint_report_failures);
         std::fflush(power_capture);
+        gta4::streaming::StatsSnapshot stats{};
+        if (stream_capture && gta4::streaming::TryStatsSnapshot(stats)) {
+          std::fprintf(stream_capture, "%lld,%llu,%u,%llu,%llu,%llu,%llu\n",
+                       static_cast<long long>(clock_ns),
+                       static_cast<unsigned long long>(stats.epoch), stats.pending,
+                       static_cast<unsigned long long>(stats.latency_ns),
+                       static_cast<unsigned long long>(stats.reloads),
+                       static_cast<unsigned long long>(stats.state_changes),
+                       static_cast<unsigned long long>(stats.world_requests));
+          std::fflush(stream_capture);
+        }
       }
       bool hot = false, cool = false;
       if (headroom == headroom) {
@@ -342,8 +382,10 @@ void PowerLoop() {
         if (api.update_target(session, wanted) == 0) {
           target_ns = wanted;
         } else {
+          ++hint_update_failures;
           api.close_session(session);
           session = nullptr;
+          next_session_retry = now + std::chrono::seconds(10);
           continue;
         }
       }
@@ -356,8 +398,10 @@ void PowerLoop() {
       }
       if (work > 0) {
         if (api.report_actual(session, work) != 0) {
+          ++hint_report_failures;
           api.close_session(session);
           session = nullptr;
+          next_session_retry = now + std::chrono::seconds(10);
           continue;
         }
         reported_sum_ms += double(work) / 1e6;
