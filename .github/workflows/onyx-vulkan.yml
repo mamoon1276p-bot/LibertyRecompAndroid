@@ -1,4 +1,4 @@
-name: Onyx Vulkan V1 - Adreno 825
+name: Onyx Vulkan V1.1 - Adreno 825
 
 on:
   push:
@@ -21,8 +21,8 @@ jobs:
       MESA_PIN: b55be0132be5b909ace010d2ef3798eaf95512ee
       NDK_VERSION: r28c
       SDK_VERSION: '36'
-      VARIANT_NAME: Onyx-Vulkan-V1-A825
-      PACKAGE_VERSION: '1'
+      VARIANT_NAME: Onyx-Vulkan-V1.1-A825
+      PACKAGE_VERSION: '2'
     steps:
       - name: Checkout pinned Mesa and its build tooling
         uses: actions/checkout@v4
@@ -45,6 +45,28 @@ jobs:
           test "$(git -C mesa rev-parse HEAD)" = "$MESA_PIN"
           grep -iE '0x(ffff)?44030000.*825' mesa/src/freedreno/common/freedreno_devices.py
           cat mesa/VERSION
+      - name: Remove legacy forced SYSMEM for this experimental build
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("mesa/src/freedreno/vulkan/tu_util.cc")
+          s = p.read_text()
+          old = '   tu_env.start_debug = tu_env.debug = parse_debug_string(os_get_option("TU_DEBUG"), tu_debug_options);'
+          new = '''   /* Onyx A825 experiment: ignore the launcher's legacy exact sysmem default.
+                * Keep explicitly combined debug options and all other settings intact. */
+               const char *onyx_debug = os_get_option("TU_DEBUG");
+               if (onyx_debug && strcmp(onyx_debug, "sysmem") == 0)
+                  onyx_debug = nullptr;
+               tu_env.start_debug = tu_env.debug = parse_debug_string(onyx_debug, tu_debug_options);'''
+          assert s.count(old) == 1
+          assert s.count('#include <stdarg.h>') == 1
+          p.write_text(s.replace('#include <stdarg.h>', '#include <stdarg.h>\n#include <string.h>').replace(old, new))
+          PY
+          git -C mesa diff --check
+          git -C mesa diff -- src/freedreno/vulkan/tu_util.cc > "$RUNNER_TEMP/onyx-v1.1.patch"
+          test -s "$RUNNER_TEMP/onyx-v1.1.patch"
+          cat "$RUNNER_TEMP/onyx-v1.1.patch"
       - name: Build Android ARM64 KGSL driver
         working-directory: mesa
         env:
@@ -73,10 +95,11 @@ jobs:
               lib = z.read(meta["libraryName"])
           assert meta["libraryName"] == "libvulkan_freedreno.so"
           assert lib[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<H",lib,18)[0] == 183
-          meta.update(name="Onyx Vulkan V1 - A825 (experimental)",
+          meta.update(name="Onyx Vulkan V1.1 - Auto Render (experimental)",
+                      libraryName="libvulkan_onyx.so",
                       minApi=36, author="Onyx build; Mesa / GameNative contributors",
-                      description="Android ARM64 KGSL; Adreno 825 target; Cortex-A720 tuning; untested on device; no forced clock or sync patches")
-          dst = pathlib.Path("dist/Onyx-Vulkan-V1.zip")
+                      description="Android ARM64 KGSL; Adreno 825; ignores exact legacy TU_DEBUG=sysmem; automatic render path; device test required")
+          dst = pathlib.Path("dist/Onyx-Vulkan-V1.1.zip")
           with zipfile.ZipFile(dst,"w",zipfile.ZIP_DEFLATED,compresslevel=9) as z:
               z.writestr("meta.json",json.dumps(meta,indent=2))
               z.writestr(meta["libraryName"],lib)
@@ -93,18 +116,20 @@ jobs:
               "driver_sha256":hashlib.sha256(lib).hexdigest(),
               "zip_sha256":hashlib.sha256(dst.read_bytes()).hexdigest(),
               "device_tested":False,
-              "driver_source_modified":False
+              "driver_source_modified":True,
+              "patch":"ignore exact legacy TU_DEBUG=sysmem; no other rendering flag changes"
           },indent=2)+"\n")
           pathlib.Path("dist/libvulkan_freedreno.so").write_bytes(lib)
           PY
           readelf -h dist/libvulkan_freedreno.so
           readelf -d dist/libvulkan_freedreno.so
           rm dist/libvulkan_freedreno.so
+          cp "$RUNNER_TEMP/onyx-v1.1.patch" dist/
           # Keep the upstream copyright and licensing notices with the artifact.
           cp mesa/docs/license.rst dist/Mesa-license.rst
       - uses: actions/upload-artifact@v4
         with:
-          name: Onyx-Vulkan-V1-A825
+          name: Onyx-Vulkan-V1.1-A825
           path: dist/
           if-no-files-found: error
           retention-days: 14
