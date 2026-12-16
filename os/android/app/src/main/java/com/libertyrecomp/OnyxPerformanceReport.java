@@ -38,6 +38,20 @@ final class OnyxPerformanceReport {
         zip.closeEntry();
     }
 
+    private static void optionalEntry(ZipOutputStream zip, File file, String name, int maximum)
+            throws IOException {
+        if (!file.isFile()) return;
+        byte[] data;
+        try {
+            data = read(file, maximum);
+        } catch (IOException e) {
+            entry(zip, name + ".unavailable.txt",
+                    e.toString().getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        entry(zip, name, data);
+    }
+
     static void write(Context context, File root, Uri destination) throws IOException {
         byte[] capture = read(new File(root, "onyx-present.csv"), MAX_CAPTURE_BYTES);
         String summary = OnyxTimingSummary.summarize(
@@ -58,6 +72,10 @@ final class OnyxPerformanceReport {
             if (launchData != null) entry(zip, "launch.txt", launchData);
             if (argsData != null) entry(zip, "args.txt", argsData);
             if (powerData != null) entry(zip, "power.csv", powerData);
+            optionalEntry(zip, new File(root, "onyx-threads.csv"), "threads.csv", MAX_CAPTURE_BYTES);
+            optionalEntry(zip, new File(root, "onyx-profile-arm.txt"), "profile-arm.txt", MAX_METADATA_BYTES);
+            optionalEntry(zip, new File(root, "LibertyRecomp/Diagnostics/native-performance-latest.csv"),
+                    "native-performance.csv", MAX_CAPTURE_BYTES);
         }
     }
 }
