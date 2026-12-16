@@ -87,12 +87,14 @@ final class DriverBridge {
         boolean custom = TURNIP.equals(mode);
         File driverDir = new File(context.getFilesDir(), "drivers");
         String library = LIBRARY;
+        boolean importedPrepared = false;
         if (mode != null && mode.startsWith(CUSTOM_PREFIX)) {
             try {
                 String name = mode.substring(CUSTOM_PREFIX.length()).trim();
                 driverDir = prepareCustom(context, name);
                 library = customLibrary(driverDir);
                 custom = true;
+                importedPrepared = true;
                 Log.i(TAG, "custom driver " + name + " library=" + library);
             } catch (IOException | RuntimeException e) {
                 Log.e(TAG, "custom driver unusable, using the bundled Turnip", e);
@@ -100,7 +102,8 @@ final class DriverBridge {
                 custom = true;
             }
         }
-        if (custom && LIBRARY.equals(library)) {
+        if (custom && !importedPrepared) {
+            library = LIBRARY;
             try {
                 driverDir = prepareBundle(context);
             } catch (IOException | RuntimeException e) {
