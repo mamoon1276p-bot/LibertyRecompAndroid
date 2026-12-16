@@ -38,7 +38,6 @@ jobs:
     needs: regression
     runs-on: windows-2022
     env:
-      SCCACHE_DIR: ${{ runner.temp }}/onyx-compiler-cache
       SCCACHE_CACHE_SIZE: 1G
       SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
     timeout-minutes: 180
@@ -74,6 +73,10 @@ jobs:
           java -cp out/onyx-tests com.libertyrecomp.OnyxTimingSummaryTest
       - name: Prepare pinned dependencies
         run: python tools/setup_repo.py
+      - name: Configure local compiler cache path
+        shell: pwsh
+        run: |
+          "SCCACHE_DIR=$env:RUNNER_TEMP/onyx-compiler-cache" >> $env:GITHUB_ENV
       - name: Set up optional compiler cache
         uses: mozilla-actions/sccache-action@v0.0.11
         continue-on-error: true
