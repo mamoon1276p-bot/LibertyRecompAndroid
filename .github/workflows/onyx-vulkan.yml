@@ -1,0 +1,110 @@
+name: Onyx Vulkan V1 - Adreno 825
+
+on:
+  push:
+    branches: [onyx-vulkan-v1]
+    paths: ['.github/workflows/onyx-vulkan.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onyx-vulkan-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  driver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      MESA_PIN: b55be0132be5b909ace010d2ef3798eaf95512ee
+      NDK_VERSION: r28c
+      SDK_VERSION: '36'
+      VARIANT_NAME: Onyx-Vulkan-V1-A825
+      PACKAGE_VERSION: '1'
+    steps:
+      - name: Checkout pinned Mesa and its build tooling
+        uses: actions/checkout@v4
+        with:
+          repository: GameNative/mesa-turnip
+          ref: b55be0132be5b909ace010d2ef3798eaf95512ee
+          persist-credentials: false
+          path: mesa
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build flex bison glslang-tools pkg-config zip unzip build-essential python3-ply
+          python -m pip install 'meson>=1.5,<2' mako pyyaml packaging ply
+      - name: Verify pinned source and A825 hardware record
+        run: |
+          set -euo pipefail
+          test "$(git -C mesa rev-parse HEAD)" = "$MESA_PIN"
+          grep -iE '0x(ffff)?44030000.*825' mesa/src/freedreno/common/freedreno_devices.py
+          cat mesa/VERSION
+      - name: Build Android ARM64 KGSL driver
+        working-directory: mesa
+        env:
+          WORKDIR: ${{ runner.temp }}/onyx-build
+          OUT_DIR: ${{ runner.temp }}/onyx-out
+          CFLAGS: -mtune=cortex-a720
+          CXXFLAGS: -mtune=cortex-a720
+        run: |
+          set -euo pipefail
+          export MESA_SRC="$PWD"
+          bash ci/build.sh
+      - name: Validate ELF and package exact driver with provenance
+        env:
+          OUT_DIR: ${{ runner.temp }}/onyx-out
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          python - <<'PY'
+          import hashlib, json, os, pathlib, struct, zipfile
+          out = pathlib.Path(os.environ["OUT_DIR"])
+          archives = list(out.glob("*.zip"))
+          assert len(archives) == 1, archives
+          with zipfile.ZipFile(archives[0]) as z:
+              assert z.testzip() is None
+              meta = json.loads(z.read("meta.json"))
+              lib = z.read(meta["libraryName"])
+          assert meta["libraryName"] == "libvulkan_freedreno.so"
+          assert lib[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<H",lib,18)[0] == 183
+          meta.update(name="Onyx Vulkan V1 - A825 (experimental)",
+                      minApi=36, author="Onyx build; Mesa / GameNative contributors",
+                      description="Android ARM64 KGSL; Adreno 825 target; Cortex-A720 tuning; untested on device; no forced clock or sync patches")
+          dst = pathlib.Path("dist/Onyx-Vulkan-V1.zip")
+          with zipfile.ZipFile(dst,"w",zipfile.ZIP_DEFLATED,compresslevel=9) as z:
+              z.writestr("meta.json",json.dumps(meta,indent=2))
+              z.writestr(meta["libraryName"],lib)
+          with zipfile.ZipFile(dst) as z:
+              assert z.testzip() is None
+          pathlib.Path("dist/build-info.json").write_text(json.dumps({
+              "source":"https://github.com/GameNative/mesa-turnip",
+              "commit":os.environ["MESA_PIN"],
+              "gpu_target":"Adreno 825",
+              "reported_device_id":"0x44030000",
+              "ndk":os.environ["NDK_VERSION"],
+              "sdk":os.environ["SDK_VERSION"],
+              "cpu_tuning_requested":"-mtune=cortex-a720",
+              "driver_sha256":hashlib.sha256(lib).hexdigest(),
+              "zip_sha256":hashlib.sha256(dst.read_bytes()).hexdigest(),
+              "device_tested":False,
+              "driver_source_modified":False
+          },indent=2)+"\n")
+          pathlib.Path("dist/libvulkan_freedreno.so").write_bytes(lib)
+          PY
+          readelf -h dist/libvulkan_freedreno.so
+          readelf -d dist/libvulkan_freedreno.so
+          rm dist/libvulkan_freedreno.so
+          # Keep the upstream copyright and licensing notices with the artifact.
+          cp mesa/docs/license.rst dist/Mesa-license.rst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Onyx-Vulkan-V1-A825
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
