@@ -49,7 +49,19 @@ class FramePacer {
   uint64_t period() const noexcept {
     return std::max(fps_?kSecond/fps_:uint64_t{0},minimum_interval_ns_);
   }
+  // Android can have a continuously animating touch layer over the same
+  // guest image. The ordinary pacer still owns all real frame deadlines.
+  // A new publication requests an immediate SDL ticket and supersedes this
+  // deferral. Never defer an in-progress generated pair or connection recovery.
+  uint64_t RepeatDelayNs(uint64_t now_ns, bool pending, bool ui_only) const noexcept {
+    if (!ui_only || pending || fps_ < 60 || display_driven_ || minimum_interval_ns_ ||
+        !last_queue_ns_ || now_ns <= last_queue_ns_) return 0;
+    constexpr uint64_t kRepeatInterval = kSecond / 30;
+    const uint64_t elapsed = now_ns - last_queue_ns_;
+    return elapsed < kRepeatInterval ? kRepeatInterval - elapsed : 0;
+  }
   void Reset() noexcept {
+    last_queue_ns_ = 0;
     next_ns_ = last_observed_ns_ = last_queued_display_target_ns_ = 0;
     fraction_ = 0;
     phase_observed_ = false;
@@ -97,6 +109,7 @@ class FramePacer {
   }
   void Queued(uint64_t queue_end_ns) noexcept {
     if (attempt_.generation != generation_ || attempt_.delay_ns) return;
+    last_queue_ns_ = queue_end_ns;
     if (display_driven_) last_queued_display_target_ns_ = attempt_.display_target_ns;
     attempt_.generation = 0;  // A queue receipt can consume an attempt only once.
     const uint64_t whole = this->period();
@@ -142,6 +155,7 @@ class FramePacer {
   uint64_t minimum_interval_ns_=0;
   uint64_t next_ns_ = 0;
   uint64_t last_observed_ns_ = 0;
+  uint64_t last_queue_ns_ = 0;
   uint64_t last_queued_display_target_ns_ = 0;
   uint64_t generation_ = 1;
   uint64_t missed_slots_ = 0;

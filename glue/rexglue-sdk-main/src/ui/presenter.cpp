@@ -13,6 +13,7 @@
 #include <chrono>
 #include <atomic>
 #include <cctype>
+#include <cstdlib>
 #include <utility>
 
 #include <rex/assert.h>
@@ -1806,6 +1807,22 @@ Presenter::PaintResult Presenter::PaintAndPresent(bool execute_ui_drawers) {
   PollPresentationTiming();
   const auto display_target = DisplayLinkTargetNs();
   if (display_target && !*display_target) return PaintResult::kNotPresented;
+#if REX_PLATFORM_ANDROID
+  static const bool onyx_pacing = [] {
+    const char* mode = std::getenv("LIBERTY_ONYX_PACING");
+    return mode && mode[0] == '1' && !mode[1];
+  }();
+  if (onyx_pacing && execute_ui_drawers && !display_target &&
+      surface_paint_connection_was_optimal_at_successful_paint_) {
+    // Do not commit a timeline slot or acknowledge the mailbox for a retry.
+    const uint64_t repeat_delay = frame_pacer_.RepeatDelayNs(
+        FramePacerNowNs(), HasPendingPacedPublication(), true);
+    if (repeat_delay) {
+      paint_retry_delay_ns_.store(repeat_delay, std::memory_order_relaxed);
+      return PaintResult::kNotPresentedRetry;
+    }
+  }
+#endif
   pacing_attempt_ = display_target
       ? frame_pacer_.PlanForDisplay(FramePacerNowNs(), *display_target)
       : frame_pacer_.Plan(FramePacerNowNs());

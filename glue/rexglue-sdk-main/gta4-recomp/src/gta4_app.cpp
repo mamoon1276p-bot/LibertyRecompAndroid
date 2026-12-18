@@ -956,6 +956,11 @@ void StartHotThreadPinning() {
       // The older exclusive pinning mode must never fight this controller.
       const bool enabled = REXCVAR_GET(android_pin_hot_threads) &&
                            REXCVAR_GET(gta4_thread_pinning) == 0;
+      if (!enabled && !capture && saved.empty()) {
+        // Preserve the restoration pass when affinity has just been disabled.
+        previous.clear();
+        continue;
+      }
       std::unordered_map<pid_t, Sample> current;
       std::vector<std::pair<double, pid_t>> busy;
       if (DIR* tasks = opendir("/proc/self/task")) {

@@ -18,7 +18,9 @@ int main() {
     assert(compiler.Enqueue(1, [&] { started.set_value(); gate.wait(); return 11; }));
     assert(started.get_future().wait_for(5s) == std::future_status::ready);
     assert(compiler.Enqueue(2, [] { return 22; }));
+    assert(compiler.HasRoomForLookahead());
     assert(compiler.Enqueue(3, [] { return 33; }, true));
+    assert(!compiler.HasRoomForLookahead());
     assert(compiler.Enqueue(4, [] { return 44; }, true));
     assert(!compiler.Contains(2));
     assert(compiler.Contains(3) && compiler.Contains(4));

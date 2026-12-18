@@ -124,7 +124,7 @@ public class LibertyActivity extends SDLActivity {
         writeLaunchReport(status, reason);
         if (reason != null) {
             throw new UnsatisfiedLinkError(reason
-                    + "\n\nSupported GPUs: Qualcomm Adreno 6xx and 7xx, ARM Mali (experimental)."
+                    + "\n\nSupported GPUs: Adreno 6xx/7xx, Onyx Adreno 825 and Mali (experimental)."
                     + "\nA report was saved to Android/data/" + getPackageName()
                     + "/files/" + LAUNCH_REPORT + ".");
         }
@@ -321,9 +321,11 @@ public class LibertyActivity extends SDLActivity {
         // "Play (Debug Log)" from the launcher: the runtime logs at info level
         // and the whole process log is recorded into files/debug_logs/.
         applyPerformanceTestArguments(arguments);
-        final int ultimate = getIntent() == null ? OnyxEngineOptions.DEFAULT :
-                getIntent().getIntExtra(OnyxEngineOptions.KEY, OnyxEngineOptions.DEFAULT);
-        final boolean safe = arguments.contains("--gta4_safe_mode=true");
+        final int defaultMask = OnyxEngineOptions.defaultsFor(Build.DEVICE);
+        final int ultimate = getIntent() == null ? defaultMask :
+                getIntent().getIntExtra(OnyxEngineOptions.KEY, defaultMask);
+        final boolean safe = OnyxEngineOptions.safeMode(arguments);
+        setenv("LIBERTY_ONYX_PACING", OnyxEngineOptions.automatic(ultimate, safe) ? "1" : "0");
         OnyxEngineOptions.apply(arguments, ultimate, safe);
         mDebugLog = getIntent() != null && getIntent().getBooleanExtra(EXTRA_DEBUG_LOG, false);
         if (mDebugLog) {
@@ -379,7 +381,11 @@ public class LibertyActivity extends SDLActivity {
         String driver = readFirstLine(new File(dataRoot, "driver.txt"));
         mDriverText = driver;
         String lower = driver == null ? "" : driver.toLowerCase(Locale.ROOT);
-        if (lower.startsWith(DriverBridge.CUSTOM_PREFIX)) {
+        if (lower.isEmpty()) {
+            mDriverMode = DriverBridge.defaultMode();
+        } else if (lower.equals(DriverBridge.ONYX) && DriverBridge.supportsOnyxBundle()) {
+            mDriverMode = DriverBridge.ONYX;
+        } else if (lower.startsWith(DriverBridge.CUSTOM_PREFIX)) {
             mDriverMode = DriverBridge.CUSTOM_PREFIX
                     + driver.substring(DriverBridge.CUSTOM_PREFIX.length()).trim();
         } else if (lower.equals(DriverBridge.SYSTEM)) {

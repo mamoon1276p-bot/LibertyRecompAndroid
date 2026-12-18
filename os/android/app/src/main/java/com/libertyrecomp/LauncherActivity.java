@@ -275,7 +275,7 @@ public class LauncherActivity extends Activity {
         argsParams.topMargin = dp(10);
         left.addView(advancedArgs, argsParams);
 
-        Button ultimate = button("Onyx Ultimate controls", false);
+        Button ultimate = button("Onyx 4 controls", false);
         ultimate.setOnClickListener(v -> showUltimateControls());
         LinearLayout.LayoutParams ultimateParams = new LinearLayout.LayoutParams(dp(260), dp(44));
         ultimateParams.topMargin = dp(10);
@@ -803,6 +803,10 @@ public class LauncherActivity extends Activity {
         mDrivers.clearCheck();
         mDrivers.removeAllViews();
         mDriverModes.clear();
+        if (DriverBridge.supportsOnyxBundle()) {
+            addDriver(DriverBridge.ONYX, "Onyx Vulkan V1.2 (bundled)",
+                    "Adreno 825 • Turnip with UBWC compatibility patch");
+        }
         addDriver(DriverBridge.TURNIP, "Turnip 26.3.0-R6 (bundled)",
                 "Recommended for Adreno 6xx/7xx");
         addDriver(DriverBridge.SYSTEM, "System driver",
@@ -866,7 +870,9 @@ public class LauncherActivity extends Activity {
 
     private String currentDriverMode() {
         String line = readFirstLine(new File(mDataRoot, "driver.txt"));
-        if (line == null) return DriverBridge.TURNIP;
+        if (line == null || line.trim().isEmpty()) return DriverBridge.defaultMode();
+        if (DriverBridge.ONYX.equalsIgnoreCase(line) && DriverBridge.supportsOnyxBundle())
+            return DriverBridge.ONYX;
         String lower = line.toLowerCase(Locale.ROOT);
         if (lower.equals(DriverBridge.SYSTEM)) return DriverBridge.SYSTEM;
         if (lower.startsWith(DriverBridge.CUSTOM_PREFIX)) {
@@ -1144,16 +1150,16 @@ public class LauncherActivity extends Activity {
 
     private void showUltimateControls() {
         final android.content.SharedPreferences prefs = perfTestPreferences();
-        int mask = prefs.getInt(OnyxEngineOptions.KEY, OnyxEngineOptions.DEFAULT);
+        int mask = prefs.getInt(OnyxEngineOptions.KEY, OnyxEngineOptions.defaultsFor(Build.DEVICE));
         boolean[] checked = new boolean[OnyxEngineOptions.FLAGS.length];
         for (int i = 0; i < checked.length; i++)
             checked[i] = OnyxEngineOptions.enabled(mask, OnyxEngineOptions.FLAGS[i]);
         new AlertDialog.Builder(this)
-            .setTitle("Onyx Ultimate - next launch")
+            .setTitle("Onyx 4 - next launch")
             .setMultiChoiceItems(OnyxEngineOptions.LABELS, checked,
                 (dialog, which, value) -> checked[which] = value)
             .setNeutralButton("Reset recommended", (dialog, which) ->
-                prefs.edit().putInt(OnyxEngineOptions.KEY, OnyxEngineOptions.DEFAULT).apply())
+                prefs.edit().putInt(OnyxEngineOptions.KEY, OnyxEngineOptions.defaultsFor(Build.DEVICE)).apply())
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save", (dialog, which) -> {
                 int result = 0;
@@ -1437,7 +1443,7 @@ public class LauncherActivity extends Activity {
                 if (performanceCapture) intent.putExtra("onyx_capture", true);
                 android.content.SharedPreferences perf = perfTestPreferences();
                 intent.putExtra(OnyxEngineOptions.KEY,
-                        perf.getInt(OnyxEngineOptions.KEY, OnyxEngineOptions.DEFAULT));
+                        perf.getInt(OnyxEngineOptions.KEY, OnyxEngineOptions.defaultsFor(Build.DEVICE)));
                 intent.putExtra(LibertyActivity.EXTRA_SHADOWS_OFF, perf.getBoolean(PERF_SHADOWS_OFF, false));
                 intent.putExtra(LibertyActivity.EXTRA_HALF_DRAW_DISTANCE,
                         perf.getBoolean(PERF_HALF_DRAW_DISTANCE, false));

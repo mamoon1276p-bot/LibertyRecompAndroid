@@ -1,0 +1,15 @@
+{
+  "source": "https://github.com/GameNative/mesa-turnip",
+  "commit": "b55be0132be5b909ace010d2ef3798eaf95512ee",
+  "gpu_target": "Adreno 825",
+  "reported_device_id": "0x44030000",
+  "ndk": "r28c",
+  "sdk": "36",
+  "cpu_tuning_requested": "-mtune=cortex-a720",
+  "driver_sha256": "1b63338f5a3b9dc7b9e2ee0083cfa943a964e2cfece94bbd3b5c51281c76dcda",
+  "zip_sha256": "1efa5000d457822a7643fe2f001d97d4036849ed525763a6fddc04cc356f32ef",
+  "device_tested": false,
+  "driver_source_modified": true,
+  "patch": "V1.1 auto rendering plus Qualcomm gralloc fallback UBWC detection",
+  "ubwc_reference": "https://github.com/SansNope/UnleashedRecomp-Android/blob/main/turnip-driver-ci/patches-unleashed/0010-gralloc-qcom-ubwc-detect.patch"
+}

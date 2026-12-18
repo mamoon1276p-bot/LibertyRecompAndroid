@@ -1,15 +1,15 @@
-name: Onyx Engine 3 Ultimate
+name: Onyx Engine 4
 
 on:
   push:
-    branches: [onyx-engine-v3-ultimate]
+    branches: [onyx-engine-v4]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: onyx-engine3-${{ github.ref }}
+  group: onyx-engine4-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,6 +34,12 @@ jobs:
           mkdir -p out/onyx-tests
           g++ -std=c++20 -O2 -pthread -Iglue/rexglue-sdk-main/src/graphics/gta4_native os/android/tests/onyx_pipeline_compiler_test.cpp -o out/onyx-tests/onyx-pipeline-test
           timeout 30s out/onyx-tests/onyx-pipeline-test
+      - name: Check new native policies and bundled driver
+        run: |
+          sdk=glue/rexglue-sdk-main
+          g++ -std=c++20 -O2 -pthread -I"$sdk/include" -I"$sdk/src/graphics/gta4_native" -I"$sdk/gta4-recomp/src/android" os/android/tests/onyx_runtime_test.cpp -o out/onyx-tests/onyx-runtime-test
+          timeout 30s out/onyx-tests/onyx-runtime-test
+          python3 os/android/tests/verify_onyx.py
   android:
     needs: regression
     runs-on: windows-2022
@@ -98,13 +104,28 @@ jobs:
           export ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
           bash os/android/scripts/build_driver_proxy.sh
           ONYX_CPU_TUNE=cortex-a720 ONYX_RENDERER_O3=ON ONYX_ENABLE_COMPILER_CACHE=1 ONYX_ALLOW_MISSING_REGISTRY_CHECK=1 STRIP=1 bash os/android/scripts/build_native.sh 2
-          rm -f os/android/app/build/outputs/apk/debug/app-debug.apk
-          bash os/android/scripts/build_apk.sh
-          test -s os/android/app/build/outputs/apk/debug/app-debug.apk
-      - name: Upload debug-signed test APK
+          apk=os/android/app/build/outputs/apk/release/app-release.apk
+          rm -f "$apk"
+          bash os/android/scripts/build_apk.sh release
+          test -s "$apk"
+          python os/android/tests/verify_onyx.py "$apk"
+          cp "$apk" Liberty-Onyx-4.apk
+      - name: Verify APK signing and application ID
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:ANDROID_HOME 'build-tools/35.0.0'
+          & "$tools/apksigner.bat" verify --verbose --print-certs 'Liberty-Onyx-4.apk'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $info = & "$tools/aapt.exe" dump badging 'Liberty-Onyx-4.apk'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $info | Select-String '^package:|^application-label:|^native-code:'
+          if (-not ($info -match "^package: name='com\.libertyrecomp\.onyx4' versionCode='22'")) { throw 'Incorrect package' }
+          if ($info -match '^application-debuggable') { throw 'Unexpected debuggable APK' }
+          Get-FileHash -Algorithm SHA256 'Liberty-Onyx-4.apk'
+      - name: Upload verified APK
         uses: actions/upload-artifact@v4
         with:
-          name: Liberty-Onyx-Engine3-Ultimate-APK
-          path: os/android/app/build/outputs/apk/debug/app-debug.apk
+          name: Liberty-Onyx-4-APK
+          path: Liberty-Onyx-4.apk
           if-no-files-found: error
           retention-days: 14

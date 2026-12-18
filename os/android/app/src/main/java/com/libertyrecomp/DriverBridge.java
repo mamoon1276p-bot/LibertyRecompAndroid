@@ -42,6 +42,22 @@ final class DriverBridge {
 
     static final String TURNIP = "turnip";
     static final String SYSTEM = "system";
+    static final String ONYX = "onyx-v12";
+    private static final String ONYX_ASSET = "drivers/onyx/Onyx-Vulkan-V1.2.zip";
+    private static final String ONYX_LIBRARY = "libvulkan_onyx.so";
+    private static final String ONYX_ZIP_HASH =
+            "1efa5000d457822a7643fe2f001d97d4036849ed525763a6fddc04cc356f32ef";
+    private static final String ONYX_LIB_HASH =
+            "1b63338f5a3b9dc7b9e2ee0083cfa943a964e2cfece94bbd3b5c51281c76dcda";
+    private static final String ONYX_META_HASH =
+            "5af8db5532bc4887f0c37d663dddd7be635bc255ca2dccb690e14c040bb92ee9";
+
+    static boolean supportsOnyxBundle() {
+        return "onyx".equals(android.os.Build.DEVICE) && android.os.Build.VERSION.SDK_INT >= 36;
+    }
+    static String defaultMode() {
+        return supportsOnyxBundle() ? ONYX : TURNIP;
+    }
     /** "custom:NAME" loads an AdrenoTools package unpacked in drivers/NAME next to driver.txt. */
     static final String CUSTOM_PREFIX = "custom:";
 
@@ -79,12 +95,13 @@ final class DriverBridge {
         // (Mali, for example) go straight to the device's own driver instead
         // of loading one that cannot work. An imported driver is the user's
         // explicit choice (PanVK drives Mali) and is still tried.
-        if (TURNIP.equals(mode) && !new File("/dev/kgsl-3d0").exists()
+        if (ONYX.equals(mode) && !supportsOnyxBundle()) mode = TURNIP;
+        if ((TURNIP.equals(mode) || ONYX.equals(mode)) && !new File("/dev/kgsl-3d0").exists()
                 && !new File("/sys/class/kgsl").exists()) {
             Log.i(TAG, "no Adreno GPU (no KGSL device), using the system driver instead of " + mode);
             mode = SYSTEM;
         }
-        boolean custom = TURNIP.equals(mode);
+        boolean custom = TURNIP.equals(mode) || ONYX.equals(mode);
         File driverDir = new File(context.getFilesDir(), "drivers");
         String library = LIBRARY;
         boolean importedPrepared = false;
@@ -102,10 +119,19 @@ final class DriverBridge {
                 custom = true;
             }
         }
+        if (ONYX.equals(mode)) {
+            try {
+                driverDir = prepareBundle(context, true);
+                library = ONYX_LIBRARY;
+                importedPrepared = true;
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "Onyx bundle unavailable, using Turnip R6", e);
+            }
+        }
         if (custom && !importedPrepared) {
             library = LIBRARY;
             try {
-                driverDir = prepareBundle(context);
+                driverDir = prepareBundle(context, false);
             } catch (IOException | RuntimeException e) {
                 Log.e(TAG, "Turnip bundle unusable, using the system driver", e);
                 custom = false;
@@ -216,24 +242,30 @@ final class DriverBridge {
     }
 
     /** Extracts the hash-pinned two-file Turnip package into private storage. */
-    private static File prepareBundle(Context context) throws IOException {
+    private static File prepareBundle(Context context, boolean onyx) throws IOException {
+        final String library = onyx ? ONYX_LIBRARY : LIBRARY;
+        final String asset = onyx ? ONYX_ASSET : BUNDLE_ASSET;
+        final String libHash = onyx ? ONYX_LIB_HASH : LIB_HASH;
+        final String metaHash = onyx ? ONYX_META_HASH : META_HASH;
+        final String zipHash = onyx ? ONYX_ZIP_HASH : ZIP_HASH;
+        final String prefix = onyx ? "onyx12-" : "r6-";
         File parent = new File(context.getFilesDir(), "drivers");
-        File destination = new File(parent, "r6-" + LIB_HASH.substring(0, 12));
-        if (valid(new File(destination, LIBRARY), LIB_HASH)
-                && valid(new File(destination, META), META_HASH)) {
+        File destination = new File(parent, prefix + libHash.substring(0, 12));
+        if (valid(new File(destination, library), libHash)
+                && valid(new File(destination, META), metaHash)) {
             return destination;
         }
         if (!parent.isDirectory() && !parent.mkdirs()) {
             throw new IOException("cannot create " + parent);
         }
-        File archive = File.createTempFile("turnip-r6-", ".zip", context.getCacheDir());
-        File staging = new File(parent, ".r6-staging-" + Process.myPid());
+        File archive = File.createTempFile(prefix, ".zip", context.getCacheDir());
+        File staging = new File(parent, "." + prefix + "staging-" + Process.myPid());
         try {
-            try (InputStream in = context.getAssets().open(BUNDLE_ASSET);
+            try (InputStream in = context.getAssets().open(asset);
                  OutputStream out = new FileOutputStream(archive)) {
                 copy(in, out);
             }
-            if (!ZIP_HASH.equals(digest(archive))) {
+            if (!zipHash.equals(digest(archive))) {
                 throw new IOException("bundled Turnip archive failed its integrity check");
             }
             deleteRecursively(staging);
@@ -247,12 +279,12 @@ final class DriverBridge {
                 }
                 Set<String> expected = new HashSet<>();
                 expected.add(META);
-                expected.add(LIBRARY);
+                expected.add(library);
                 if (!names.equals(expected)) {
                     throw new IOException("unexpected Turnip archive members: " + names);
                 }
-                extract(zip, META, new File(staging, META), META_HASH);
-                extract(zip, LIBRARY, new File(staging, LIBRARY), LIB_HASH);
+                extract(zip, META, new File(staging, META), metaHash);
+                extract(zip, library, new File(staging, library), libHash);
             }
             deleteRecursively(destination);
             if (!staging.renameTo(destination)) {

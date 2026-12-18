@@ -120,6 +120,7 @@
 #include "native_probe_region.h"
 #include "native_pipeline_policy.h"
 #include "native_pipeline_compiler.h"
+#include "onyx_pipeline_lookahead.h"
 #include "native_pipeline_recipe.h"
 #include "native_spirv_reflection.h"
 #include "native_stencil_volume_policy.h"
@@ -147,6 +148,8 @@ REXCVAR_DEFINE_STRING(gta4_depth_handoff_transport, "buffer", "GTA IV/Graphics/N
                       "experimental attachment load/store preservation")
     .allowed({"buffer", "attachment"});
 
+REXCVAR_DEFINE_BOOL(onyx_pipeline_lookahead, false, "GTA IV/Performance",
+                    "Prewarm a bounded set of draw pipelines on the recorder during texture preparation");
 REXCVAR_DEFINE_BOOL(onyx_fast_recorder, true, "GTA IV/Performance",
                     "Avoid inactive diagnostic work and reuse already validated clean captures");
 REXCVAR_DEFINE_UINT32(onyx_texture_retention_frames, 600, "GTA IV/Performance",
@@ -3351,6 +3354,7 @@ struct Gta4NativeGraphicsSystem::NativePipelineCompilerState {
   };
   using Compiler = NativePipelineCompiler<NativePipelineKey, Result, NativePipelineKeyHash>;
   using Writer = NativePipelineCompiler<uint64_t, bool, std::hash<uint64_t>>;
+  OnyxPipelineLookahead lookahead;
   std::unique_ptr<Compiler> compiler;
   std::unique_ptr<Writer> writer;
   std::mutex records_mutex;
@@ -19601,6 +19605,17 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
     cached_draws.reserve(draw_count);
   }
 
+  // The command worker cannot touch recorder-owned targets. Reuse this
+  // recorder walk, with allocation disabled in TryPrewarmDrawPipeline. Skip
+  // temporal draws and preserve the normal blocking, exact-key fallback.
+  OnyxPipelineLookahead* warm = nullptr;
+  if (pipelined_recording_ && submitted_frame && !temporal_frame_prepared_ &&
+      REXCVAR_GET(onyx_pipeline_lookahead) && REXCVAR_GET(gta4_native_pipeline_prewarm) &&
+      native_pipeline_compiler_ && native_pipeline_compiler_->compiler &&
+      native_pipeline_compiler_->compiler->HasRoomForLookahead()) {
+    warm = &native_pipeline_compiler_->lookahead;
+    warm->BeginFrame(true);
+  }
   const bool prefetch_commands = REXCVAR_GET(gta4_native_recorder_prefetch);
   for (size_t command_index = 0; command_index < texture_commands.size(); ++command_index) {
     if (prefetch_commands && command_index + 4 < texture_commands.size()) {
@@ -19633,6 +19648,16 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
                          command.type == CommandType::kDrawIndexedPrimitive;
     if (!is_draw) {
       continue;
+    }
+    if (warm && command.pipeline_state && !command.temporal_scene_binding &&
+        command.pipeline_memo_signature) {
+      const auto& state = *command.pipeline_state;
+      if (warm->Try(command.pipeline_memo_signature, state.vertex_shader, state.pixel_shader,
+                    state.vertex_declaration, uint32_t(state.render_targets[0].format),
+                    uint32_t(state.depth_stencil.format), uint32_t(command.type))) {
+        TryPrewarmDrawPipeline(command);
+        if (!warm->available()) warm = nullptr;
+      }
     }
     const size_t prepared_slot = use_prepared_draw_cache ? prepared_draw_slot(command) : 0;
     if (reuse_prepared_bindings && !command.temporal_scene_binding && !TvCommandRole(command) &&
@@ -37140,7 +37165,11 @@ bool Gta4NativeGraphicsSystem::PublishFrame(
   if(detail_requested && native_profile_clock_probe_ticks_==UINT64_MAX)
     native_profile_clock_probe_ticks_ = profile::CalibrateCpuClock();
   const bool collect_cpu = detail_requested && title_present &&
-      REXCVAR_GET(gta4_profile_native_detailed_cpu) && native_cpu_recorder_.Begin(profile::CpuTick());
+      REXCVAR_GET(gta4_profile_native_detailed_cpu) &&
+      OnyxCpuSampleDue(present.submitted_frame, native_gpu_profile_state_.last_sampled_frame,
+                       REXCVAR_GET(gta4_profile_native_interval),
+                       g_native_profile_capture_requested.load(std::memory_order_acquire)) &&
+      native_cpu_recorder_.Begin(profile::CpuTick());
   const profile::CpuRecorderBinding profile_binding(collect_cpu ? &native_cpu_recorder_ : nullptr);
   auto finish_cpu_detail = MakeScopeExit([&] {
     const uint64_t snapshot_begin = detail_requested ? profile::CpuTick() : 0;

@@ -107,6 +107,11 @@ class NativePipelineCompiler {
     return completed;
   }
 
+  // Snapshot for optional lookahead only. Enqueue still owns hard admission.
+  bool HasRoomForLookahead() const {
+    std::lock_guard lock(mutex_);
+    return !stopping_ && jobs_.size() < std::min<size_t>(capacity_, 8);
+  }
   bool Contains(const Key& key) const {
     std::lock_guard lock(mutex_);
     return jobs_.contains(key);

@@ -39,6 +39,7 @@
 
 #include <rex/cvar.h>
 #include "../gta4_streaming_hooks.h"
+#include "onyx_hint_policy.h"
 
 REXCVAR_DEFINE_BOOL(android_perf_hint, true, "GTA IV/Performance",
                     "Report each frame's work to Android's performance hint API so the CPU "
@@ -242,6 +243,7 @@ void PowerLoop() {
   }
   uint32_t hint_create_attempts = 0, hint_create_failures = 0;
   uint32_t hint_update_failures = 0, hint_report_failures = 0;
+  onyx_power::Retry retry;
   auto next_session_retry = Clock::now();
   constexpr auto kRankInterval = std::chrono::seconds(2);
   APerformanceHintSession* session = nullptr;
@@ -267,7 +269,7 @@ void PowerLoop() {
     const bool hints_enabled = manager && REXCVAR_GET(android_perf_hint);
     // An unavailable HAL cannot benefit from 60 wakeups per second.
     const auto wanted_period = std::chrono::microseconds(
-        hints_enabled ? 1000000 / wanted_fps : 200000);
+        onyx_power::TickMicros(hints_enabled && session, wanted_fps));
     if (wanted_fps != hint_fps || period != wanted_period) {
       hint_fps = wanted_fps;
       period = wanted_period;
@@ -290,7 +292,15 @@ void PowerLoop() {
     if (now >= next_rank) {
       next_rank = now + kRankInterval;
       RankSample sample{};
-      const std::vector<pid_t> busiest = BusiestThreads(rank_times, 4, sample);
+      // During an unsupported HAL backoff, only a capture needs /proc ranks.
+      // Re-prime once before the next attempt to avoid averaging old work.
+      const bool rank = power_capture || (enabled &&
+          (session || now + kRankInterval >= next_session_retry));
+      auto busiest = rank ? BusiestThreads(rank_times, 4, sample) : std::vector<pid_t>{};
+      if (!rank) rank_times.clear();
+      // The API consumes a set. A permutation of the same four threads
+      // should not tear down an otherwise healthy hint session.
+      std::sort(busiest.begin(), busiest.end());
       const int64_t interval_ns =
           std::chrono::duration_cast<std::chrono::nanoseconds>(now - previous_rank).count();
       previous_rank = now;
@@ -307,7 +317,9 @@ void PowerLoop() {
           session = api.create_session(manager, ids.data(), ids.size(), target_ns);
           if (!session) {
             ++hint_create_failures;
-            next_session_retry = now + std::chrono::seconds(10);
+            next_session_retry = now + std::chrono::seconds(retry.FailureSeconds());
+          } else {
+            retry.Success();
           }
         }
       }
@@ -385,7 +397,7 @@ void PowerLoop() {
           ++hint_update_failures;
           api.close_session(session);
           session = nullptr;
-          next_session_retry = now + std::chrono::seconds(10);
+          next_session_retry = now + std::chrono::seconds(retry.FailureSeconds());
           continue;
         }
       }
@@ -401,7 +413,7 @@ void PowerLoop() {
           ++hint_report_failures;
           api.close_session(session);
           session = nullptr;
-          next_session_retry = now + std::chrono::seconds(10);
+          next_session_retry = now + std::chrono::seconds(retry.FailureSeconds());
           continue;
         }
         reported_sum_ms += double(work) / 1e6;

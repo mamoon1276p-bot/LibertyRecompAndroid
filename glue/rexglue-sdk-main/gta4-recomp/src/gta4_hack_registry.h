@@ -90,6 +90,10 @@ inline constexpr auto kRegistry = std::to_array<Entry>({
     {"gta4_native_fast_capacity", Kind::kShortcut, "", "upload capacity planned with flat sets"},
     {"gta4_native_sparse_capacity_plan", Kind::kShortcut, "", "staging arena re-planned every 30 frames"},
     {"gta4_native_batch_texture_uploads", Kind::kShortcut, "", "texture uploads batched"},
+    {"onyx_pipeline_lookahead", Kind::kShortcut, "false", "recorder-side pipeline warming"},
+    {"onyx_fast_recorder", Kind::kShortcut, "false", "reuse validated command captures"},
+    {"onyx_texture_retention_frames", Kind::kSetting, "600", "GPU budget gated texture retention"},
+    {"onyx_adaptive_perf_hint", Kind::kSetting, "false", "match hint target to frame cap"},
     {"gta4_native_pipeline_prewarm", Kind::kShortcut, "", "pipelines compiled ahead on the worker"},
     // --- Renderer architecture ---
     {"gta4_native_pipelined_recording", Kind::kArchitecture, "", "frames recorded on a second thread"},
